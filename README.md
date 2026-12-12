@@ -127,5 +127,5 @@ throws on overflow; division by zero retains the legacy zero result.
 Negative values scale to unsigned zero; positive scaling checks 0..19
 places and overflow. See [order building](docs/order-building.md).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and
-[SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [RELEASING.md](RELEASING.md),
+[CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md).
