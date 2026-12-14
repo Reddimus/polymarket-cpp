@@ -29,8 +29,9 @@ Keep secrets outside source control and shell history.
   `ClobAuth` EIP-712 message on `ClobAuthDomain` and derives L2 API credentials via
   `GET /auth/derive-api-key`.
 - **L2 authentication:** Subsequent account, order, cancellation, heartbeat, and builder endpoints
-  attach `POLY_API_KEY`, `POLY_SIGNATURE` (`base64url(hmac_sha256(secret, ts + method + path + body))`),
-  `POLY_TIMESTAMP`, and `POLY_PASSPHRASE`.
+  attach `POLY_ADDRESS` (signer checksum address), `POLY_API_KEY`, `POLY_SIGNATURE`
+  (`base64url(hmac_sha256(secret, ts + method + path + body))` with any `?query` excluded from
+  `path`), `POLY_TIMESTAMP`, and `POLY_PASSPHRASE`.
 - **Builder attribution:** Calling `set_builder_credentials(...)` attaches `POLY_BUILDER_*` headers
   on order submissions.
 - **Deposit wallet (`SignatureType::Poly1271`):** Requires a non-zero deposit-wallet `funder`

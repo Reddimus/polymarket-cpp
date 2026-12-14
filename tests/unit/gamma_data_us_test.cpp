@@ -365,6 +365,20 @@ TEST_CASE("Data API v2 client decodes health, positions, activity, trades, holde
 	REQUIRE(lb->front().rank == 1);
 	REQUIRE(lb->front().user_name == "trader1");
 
+	// Array-wrapped {"data":[...]} response unwrapping on value().
+	RouterServer array_server(
+		[](const std::string&, const std::string& target) -> std::pair<int, std::string> {
+			if (target.starts_with("/v2/value"))
+				return {200, R"({"data":[{"proxy_wallet":"0x1","value":123.45}]})"};
+			return {200, "{}"};
+		});
+	polymarket::data::Client array_client(array_server.origin());
+	const auto arr_val = array_client.value({.user = "0x1"});
+	REQUIRE(arr_val);
+	REQUIRE(arr_val->value == 123.45);
+	REQUIRE_FALSE(array_client.health());
+	REQUIRE_FALSE(array_client.live_volume({.event_id = 1}));
+
 	// Compatibility raw methods also route to /v2/*.
 	REQUIRE(client.get_positions("0x1"));
 	REQUIRE(client.get_activity("0x1"));
@@ -481,7 +495,7 @@ TEST_CASE("Polymarket US client decodes live gateway offers, position maps, and 
 		if (target == "/v1/portfolio/positions") {
 			return {
 				200,
-				R"({"positions":{"slug-live":{"netPosition":"1","avgPx":{"value":"0.9900","currency":"USD"},"cashValue":{"value":"0.9900","currency":"USD"},"unrealizedPnl":{"value":"0.0000","currency":"USD"},"marketMetadata":{"outcome":"AleVol"}},"slug-id-only":{"positionId":"acct:SHORT:slug-id-only","netPosition":"2","avgPx":{"value":"0.4000","currency":"USD"},"cashValue":{"value":"0.8000","currency":"USD"}}}})"};
+				R"({"positions":{"slug-live":{"netPosition":"1","avgPx":{"value":"0.9900","currency":"USD"},"currentPrice":{"value":"0.9900","currency":"USD"},"cashValue":{"value":"0.9900","currency":"USD"},"unrealizedPnl":{"value":"0.0000","currency":"USD"},"marketMetadata":{"outcome":"AleVol"}},"slug-id-only":{"positionId":"acct:SHORT:slug-id-only","netPosition":"2","avgPx":{"value":"0.4000","currency":"USD"},"cashValue":{"value":"0.8000","currency":"USD"}}}})"};
 		}
 		if (method == "POST" && target == "/v1/orders") {
 			return {
@@ -521,12 +535,23 @@ TEST_CASE("Polymarket US client decodes live gateway offers, position maps, and 
 	REQUIRE(first->side == "AleVol");
 	REQUIRE(first->avg_price == "0.9900");
 	REQUIRE(first->current_price == "0.9900");
+	REQUIRE(first->cash_value == "0.9900");
 	REQUIRE(first->unrealized_pnl == "0.0000");
 
 	REQUIRE(second != nullptr);
 	REQUIRE(second->side == "SHORT");
 	REQUIRE(second->avg_price == "0.4000");
-	REQUIRE(second->current_price == "0.8000");
+	REQUIRE(second->current_price.empty());
+	REQUIRE(second->cash_value == "0.8000");
+
+	// Empty object balance response must be rejected rather than fabricating empty strings.
+	RouterServer empty_bal(
+		[](const std::string&, const std::string&) -> std::pair<int, std::string> {
+			return {200, "{}"};
+		});
+	polymarket::us::Client empty_client(empty_bal.origin(), empty_bal.origin());
+	REQUIRE(empty_client.set_credentials(fixture_us_creds()));
+	REQUIRE_FALSE(empty_client.get_balance_typed());
 
 	polymarket::us::OrderRequest req;
 	req.market_id = "slug-live";

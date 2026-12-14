@@ -25,24 +25,26 @@ constexpr std::string_view kSoladyTypeString =
 constexpr std::string_view kDepositWalletName = "DepositWallet";
 constexpr std::string_view kDepositWalletVersion = "1";
 
-void append_bytes32(const std::array<std::uint8_t, 32>& value, std::vector<std::uint8_t>& out) {
-	out.insert(out.end(), value.begin(), value.end());
+void write_bytes32(std::span<std::uint8_t> out, std::size_t offset,
+				   const std::array<std::uint8_t, 32>& value) {
+	std::memcpy(out.data() + offset, value.data(), 32);
 }
 
-void encode_address(const Address& addr, std::vector<std::uint8_t>& out) {
-	out.insert(out.end(), 12, 0);
-	out.insert(out.end(), addr.bytes.begin(), addr.bytes.end());
+void write_address(std::span<std::uint8_t> out, std::size_t offset, const Address& addr) {
+	std::memset(out.data() + offset, 0, 12);
+	std::memcpy(out.data() + offset + 12, addr.bytes.data(), 20);
 }
 
-void encode_uint8(std::uint8_t value, std::vector<std::uint8_t>& out) {
-	out.insert(out.end(), 31, 0);
-	out.push_back(value);
+void write_uint8(std::span<std::uint8_t> out, std::size_t offset, std::uint8_t value) {
+	std::memset(out.data() + offset, 0, 31);
+	out[offset + 31] = value;
 }
 
-void encode_uint64(std::uint64_t value, std::vector<std::uint8_t>& out) {
-	out.insert(out.end(), 24, 0);
-	for (int i = 7; i >= 0; --i) {
-		out.push_back(static_cast<std::uint8_t>((value >> (i * 8)) & 0xffU));
+void write_uint64(std::span<std::uint8_t> out, std::size_t offset, std::uint64_t value) {
+	std::memset(out.data() + offset, 0, 24);
+	for (int i = 0; i < 8; ++i) {
+		out[offset + 24 + static_cast<std::size_t>(i)] =
+			static_cast<std::uint8_t>((value >> ((7 - i) * 8)) & 0xffU);
 	}
 }
 
@@ -108,6 +110,12 @@ const Keccak256Hash& eip712_domain() {
 	return hash;
 }
 
+const Keccak256Hash& eip712_domain_no_contract() {
+	static const Keccak256Hash hash =
+		keccak256("EIP712Domain(string name,string version,uint256 chainId)");
+	return hash;
+}
+
 const Keccak256Hash& clob_auth() {
 	static const Keccak256Hash hash = keccak256("ClobAuth(address address,string timestamp,uint256 "
 												"nonce,string message)");
@@ -141,15 +149,20 @@ const Keccak256Hash& solady_typed_data_sign() {
 // =========================================================================
 
 Keccak256Hash EIP712Domain::separator_hash() const {
-	std::vector<std::uint8_t> encoded;
-	encoded.reserve(std::size_t{32} * 5);
-
-	append_bytes32(type_hashes::eip712_domain(), encoded);
-	append_bytes32(keccak256(name), encoded);
-	append_bytes32(keccak256(version), encoded);
-	encode_uint64(chain_id, encoded);
-	encode_address(verifying_contract, encoded);
-
+	if (verifying_contract.is_zero()) {
+		std::array<std::uint8_t, 32 * 4> encoded{};
+		write_bytes32(encoded, 0, type_hashes::eip712_domain_no_contract());
+		write_bytes32(encoded, 32, keccak256(name));
+		write_bytes32(encoded, 64, keccak256(version));
+		write_uint64(encoded, 96, chain_id);
+		return keccak256(encoded);
+	}
+	std::array<std::uint8_t, 32 * 5> encoded{};
+	write_bytes32(encoded, 0, type_hashes::eip712_domain());
+	write_bytes32(encoded, 32, keccak256(name));
+	write_bytes32(encoded, 64, keccak256(version));
+	write_uint64(encoded, 96, chain_id);
+	write_address(encoded, 128, verifying_contract);
 	return keccak256(encoded);
 }
 
@@ -200,15 +213,12 @@ EIP712Domain EIP712Domain::exchange_v3(std::uint64_t chain_id) {
 // =========================================================================
 
 Keccak256Hash ClobAuth::struct_hash() const {
-	std::vector<std::uint8_t> encoded;
-	encoded.reserve(std::size_t{32} * 5);
-
-	append_bytes32(type_hashes::clob_auth(), encoded);
-	encode_address(address, encoded);
-	append_bytes32(keccak256(timestamp), encoded);
-	encode_uint64(nonce, encoded);
-	append_bytes32(keccak256(message), encoded);
-
+	std::array<std::uint8_t, 32 * 5> encoded{};
+	write_bytes32(encoded, 0, type_hashes::clob_auth());
+	write_address(encoded, 32, address);
+	write_bytes32(encoded, 64, keccak256(timestamp));
+	write_uint64(encoded, 96, nonce);
+	write_bytes32(encoded, 128, keccak256(message));
 	return keccak256(encoded);
 }
 
@@ -221,23 +231,20 @@ Keccak256Hash ClobAuth::type_hash(const EIP712Domain& domain) const {
 // =========================================================================
 
 Keccak256Hash Order::struct_hash() const {
-	std::vector<std::uint8_t> encoded;
-	encoded.reserve(std::size_t{32} * 13);
-
-	append_bytes32(type_hashes::order(), encoded);
-	append_bytes32(salt.bytes, encoded);
-	encode_address(maker, encoded);
-	encode_address(signer, encoded);
-	encode_address(taker, encoded);
-	append_bytes32(token_id.bytes, encoded);
-	append_bytes32(maker_amount.bytes, encoded);
-	append_bytes32(taker_amount.bytes, encoded);
-	append_bytes32(expiration.bytes, encoded);
-	append_bytes32(nonce.bytes, encoded);
-	append_bytes32(fee_rate_bps.bytes, encoded);
-	encode_uint8(side, encoded);
-	encode_uint8(signature_type, encoded);
-
+	std::array<std::uint8_t, 32 * 13> encoded{};
+	write_bytes32(encoded, 0, type_hashes::order());
+	write_bytes32(encoded, 32, salt.bytes);
+	write_address(encoded, 64, maker);
+	write_address(encoded, 96, signer);
+	write_address(encoded, 128, taker);
+	write_bytes32(encoded, 160, token_id.bytes);
+	write_bytes32(encoded, 192, maker_amount.bytes);
+	write_bytes32(encoded, 224, taker_amount.bytes);
+	write_bytes32(encoded, 256, expiration.bytes);
+	write_bytes32(encoded, 288, nonce.bytes);
+	write_bytes32(encoded, 320, fee_rate_bps.bytes);
+	write_uint8(encoded, 352, side);
+	write_uint8(encoded, 384, signature_type);
 	return keccak256(encoded);
 }
 
@@ -252,22 +259,19 @@ Keccak256Hash Order::type_hash(bool neg_risk, std::uint64_t chain_id) const {
 // =========================================================================
 
 Keccak256Hash OrderV2::struct_hash() const {
-	std::vector<std::uint8_t> encoded;
-	encoded.reserve(std::size_t{32} * 12);
-
-	append_bytes32(type_hashes::order_v2(), encoded);
-	append_bytes32(salt.bytes, encoded);
-	encode_address(maker, encoded);
-	encode_address(signer, encoded);
-	append_bytes32(token_id.bytes, encoded);
-	append_bytes32(maker_amount.bytes, encoded);
-	append_bytes32(taker_amount.bytes, encoded);
-	encode_uint8(side, encoded);
-	encode_uint8(signature_type, encoded);
-	append_bytes32(timestamp.bytes, encoded);
-	append_bytes32(metadata.bytes, encoded);
-	append_bytes32(builder.bytes, encoded);
-
+	std::array<std::uint8_t, 32 * 12> encoded{};
+	write_bytes32(encoded, 0, type_hashes::order_v2());
+	write_bytes32(encoded, 32, salt.bytes);
+	write_address(encoded, 64, maker);
+	write_address(encoded, 96, signer);
+	write_bytes32(encoded, 128, token_id.bytes);
+	write_bytes32(encoded, 160, maker_amount.bytes);
+	write_bytes32(encoded, 192, taker_amount.bytes);
+	write_uint8(encoded, 224, side);
+	write_uint8(encoded, 256, signature_type);
+	write_bytes32(encoded, 288, timestamp.bytes);
+	write_bytes32(encoded, 320, metadata.bytes);
+	write_bytes32(encoded, 352, builder.bytes);
 	return keccak256(encoded);
 }
 
@@ -302,19 +306,22 @@ Result<Signature> sign_order_v2(const PrivateKey& key, const OrderV2& order, boo
 Result<std::string> sign_order_v2_poly1271(const PrivateKey& key, const OrderV2& order,
 										   bool neg_risk, std::uint64_t chain_id,
 										   bool exchange_v3) {
+	if (order.signer.is_zero() || order.signer != order.maker) {
+		return std::unexpected(
+			Error::validation("Poly1271 order requires non-zero signer matching maker"));
+	}
 	const EIP712Domain app_domain = select_v2_domain(neg_risk, chain_id, exchange_v3);
 	const Keccak256Hash app_domain_sep = app_domain.separator_hash();
 	const Keccak256Hash contents_hash = order.struct_hash();
 
-	std::vector<std::uint8_t> encoded;
-	encoded.reserve(std::size_t{32} * 7);
-	append_bytes32(type_hashes::solady_typed_data_sign(), encoded);
-	append_bytes32(contents_hash, encoded);
-	append_bytes32(keccak256(kDepositWalletName), encoded);
-	append_bytes32(keccak256(kDepositWalletVersion), encoded);
-	encode_uint64(chain_id, encoded);
-	encode_address(order.signer, encoded);
-	encoded.insert(encoded.end(), 32, 0); // bytes32 salt = 0
+	std::array<std::uint8_t, 32 * 7> encoded{};
+	write_bytes32(encoded, 0, type_hashes::solady_typed_data_sign());
+	write_bytes32(encoded, 32, contents_hash);
+	write_bytes32(encoded, 64, keccak256(kDepositWalletName));
+	write_bytes32(encoded, 96, keccak256(kDepositWalletVersion));
+	write_uint64(encoded, 128, chain_id);
+	write_address(encoded, 160, order.signer);
+	// bytes32 salt at [192..224) stays zeroed.
 
 	const Keccak256Hash typed_data_sign_hash = keccak256(encoded);
 	const Keccak256Hash digest = eip712_digest(app_domain_sep, typed_data_sign_hash);

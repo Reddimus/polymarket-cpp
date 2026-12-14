@@ -82,7 +82,8 @@ struct Position {
 	std::string side;			///< Position side/intent
 	std::string quantity;		///< Open contract quantity
 	std::string avg_price;		///< Average entry price
-	std::string current_price;	///< Mark price
+	std::string current_price;	///< Per-contract mark price
+	std::string cash_value;		///< Total position cash value
 	std::string unrealized_pnl; ///< Unrealized PnL
 };
 

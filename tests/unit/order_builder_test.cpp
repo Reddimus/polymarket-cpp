@@ -263,4 +263,28 @@ TEST_CASE("CLOB V2 and Exchange V3 OrderBuilder options and validation", "[clob]
 		REQUIRE_FALSE(v1_res);
 		REQUIRE(v1_res.error().code() == ErrorCode::ValidationError);
 	}
+
+	SECTION("TickSize::TenThousandth bounds, zero-amount truncation, and FOK/FAK post_only") {
+		auto fine_builder = LimitOrderBuilder::create(signer, signer, SignatureType::EOA,
+													  TickSize::TenThousandth, 0, false);
+		fine_builder.token_id(token_id).side(Side::Buy);
+		fine_builder.price(Decimal("0.0001")).size(Decimal("100"));
+		REQUIRE(fine_builder.build());
+
+		fine_builder.price(Decimal("0.9999")).size(Decimal("10"));
+		REQUIRE(fine_builder.build());
+
+		// Zero notional truncation is rejected
+		fine_builder.price(Decimal("0.001")).size(Decimal("0.000001"));
+		REQUIRE_FALSE(fine_builder.build());
+
+		// post_only rejected for FOK and FAK
+		auto fok_post_only = LimitOrderBuilder::create(signer, signer, SignatureType::EOA,
+													   TickSize::Hundredth, 0, false);
+		fok_post_only.token_id(token_id).side(Side::Buy).order_type(OrderType::FOK).post_only(true);
+		fok_post_only.price(Decimal("0.50")).size(Decimal("10"));
+		REQUIRE_FALSE(fok_post_only.build_v2());
+		fok_post_only.order_type(OrderType::FAK);
+		REQUIRE_FALSE(fok_post_only.build());
+	}
 }

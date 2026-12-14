@@ -69,6 +69,12 @@ inline bool valid_path_segment(std::string_view segment) noexcept {
 	return !segment.empty() && segment != "." && segment != "..";
 }
 
+inline std::string trim_trailing_slash(std::string_view url) {
+	while (!url.empty() && url.back() == '/')
+		url.remove_suffix(1);
+	return std::string(url);
+}
+
 inline Result<glz::generic_u64> parse_generic(std::string_view text) {
 	glz::generic_u64 root{};
 	const glz::error_ctx ec = glz::read<kReadOptions>(root, text);

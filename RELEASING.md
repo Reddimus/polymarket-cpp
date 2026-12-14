@@ -12,9 +12,9 @@ strongest real-world C++ exchange, signing, and prediction-market SDKs. The
 release target is **top 2 in every applicable category**, backed by
 reproducible evidence:
 
-- **Features:** accurate US and legacy CLOB surface, explicit unimplemented
-  bounds on Gamma/Data stubs, signing correctness, decimal/full-width ID safety,
-  and WebSocket lifecycle reliability.
+- **Features:** accurate US and legacy CLOB surface, typed Gamma and Data API v2
+  models, signing correctness, decimal/full-width ID safety, and WebSocket
+  lifecycle reliability.
 - **Testing:** deterministic offline unit, decimal-overflow, HTTP-bounds,
   signing, WebSocket-lifetime, and consumer (`make consumers`) tests with zero
   live orders and no redundant bloat.
@@ -25,8 +25,8 @@ reproducible evidence:
   as reasonably possible.
 - **Time/space complexity and performance:** measured signing, JSON parsing,
   allocation, and request/WebSocket latency under realistic workloads.
-- **UI/UX, animations, and visual fidelity** *(where applicable to generated
-  docs or CLI/example output)*: clear hierarchy, scannable layout, and readable
+- **UI/UX, animations, and visual fidelity** *(where applicable to documentation
+  assets or CLI/example output)*: clear hierarchy, scannable layout, and readable
   presentation.
 - **User and contributor friendliness:** clear onboarding for both
   non-technical evaluators (supported scope, setup, limitations) and
@@ -57,12 +57,15 @@ spots do not accumulate across releases.
    `CHANGELOG.md` contains a populated `## [X.Y.Z]` section.
 3. Merge the release preparation pull request to the default branch and confirm
    CI is green across Linux, macOS, and Windows.
-4. Create and push a signed `vX.Y.Z` tag:
+4. Create and push an SSH-signed `vX.Y.Z` tag and publish the GitHub Release:
 
    ```sh
    git tag -s vX.Y.Z -m "vX.Y.Z"
    git push origin vX.Y.Z
    ```
 
-5. Verify `.github/workflows/release.yml` publishes the GitHub Release with the
-   expected notes.
+5. Verify `.github/workflows/release.yml` publishes the GitHub Release and
+   documentation site, then open a follow-up pull request updating the `vX.Y.Z`
+   release archives and SHA-256 / SHA-512 / git-tree hashes in
+   `Formula/polymarket-cpp.rb`, `ports/polymarket-cpp/portfile.cmake`, and
+   `versions/p-/polymarket-cpp.json` (plus `versions/baseline.json`).

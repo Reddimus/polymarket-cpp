@@ -118,9 +118,9 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           make fuzz CMAKE_ARGS="-DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 -DPOLYMARKET_WARNINGS_AS_ERRORS=ON"
-          ./build-fuzz/tests/fuzz/polymarket_fuzz_clob_json tests/fuzz/corpus/clob_json/*
-          ./build-fuzz/tests/fuzz/polymarket_fuzz_eip712_hex tests/fuzz/corpus/eip712_hex/*
-          ./build-fuzz/tests/fuzz/polymarket_fuzz_wide_math tests/fuzz/corpus/wide_math/*
+          ./build-fuzz/tests/fuzz/polymarket_fuzz_clob_json -runs=0 tests/fuzz/corpus/clob_json/*
+          ./build-fuzz/tests/fuzz/polymarket_fuzz_eip712_hex -runs=0 tests/fuzz/corpus/eip712_hex/*
+          ./build-fuzz/tests/fuzz/polymarket_fuzz_wide_math -runs=0 tests/fuzz/corpus/wide_math/*
 
   build-macos:
     runs-on: macos-latest
@@ -145,25 +145,26 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install dependencies (vcpkg)
+      - name: Configure with vcpkg manifest
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install `
-            openssl:x64-windows curl:x64-windows libwebsockets:x64-windows
-          "VCPKG_TARGET_TRIPLET=x64-windows" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "CMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $PSNativeCommandUseErrorActionPreference = $true
+          $baseline = (Get-Content vcpkg.json | ConvertFrom-Json).'builtin-baseline'
+          git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --quiet --depth 1 origin $baseline
+          git -C "$env:VCPKG_INSTALLATION_ROOT" checkout --quiet --detach $baseline
+          & "$env:VCPKG_INSTALLATION_ROOT/bootstrap-vcpkg.bat" -disableMetrics
+          cmake -S . -B build `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DPOLYMARKET_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         shell: pwsh
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release `
-            "-DCMAKE_TOOLCHAIN_FILE=$env:CMAKE_TOOLCHAIN_FILE" `
-            "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TARGET_TRIPLET"
-          cmake --build build --config Release -j
+        run: cmake --build build --config Release -j
 
       - name: Test
         shell: pwsh

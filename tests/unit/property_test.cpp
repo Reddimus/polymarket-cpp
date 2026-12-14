@@ -87,6 +87,14 @@ TEST_CASE("SplitMix64 PBT: wide-math mul_div precision, rounding, and overflow",
 			REQUIRE_THROWS_AS(polymarket::detail::mul_div(a, b, d, exact - 1), std::overflow_error);
 		}
 	}
+
+	// Full-width 128-bit intermediate product path where a * b > UINT64_MAX.
+	for (int i = 0; i < 500; ++i) {
+		const std::uint64_t a = (rng.next() >> 1) | (1ULL << 40);
+		const std::uint64_t b = (rng.next() >> 1) | (1ULL << 40);
+		REQUIRE(polymarket::detail::mul_div(a, b, a) == b);
+		REQUIRE(polymarket::detail::mul_div(a, b, b) == a);
+	}
 }
 
 TEST_CASE("SplitMix64 PBT: Decimal round-trip, algebra, and scaling invariants",

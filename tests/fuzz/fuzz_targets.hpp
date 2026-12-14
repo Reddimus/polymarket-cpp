@@ -75,13 +75,17 @@ inline void fuzz_eip712_hex(std::span<const std::uint8_t> bytes) {
 	(void)crypto::base64_decode(text);
 	(void)crypto::base64url_decode(text);
 
-	if (bytes.size() >= 128) {
+	if (bytes.size() >= 136) {
 		crypto::OrderV2 order;
 		std::memcpy(order.salt.bytes.data(), bytes.data(), 32);
 		std::memcpy(order.maker.bytes.data(), bytes.data() + 32, 20);
 		std::memcpy(order.signer.bytes.data(), bytes.data() + 52, 20);
 		std::memcpy(order.metadata.bytes.data(), bytes.data() + 72, 32);
-		std::memcpy(order.builder.bytes.data(), bytes.data() + 96, 32);
+		std::memcpy(order.builder.bytes.data(), bytes.data() + 104, 32);
+		order.token_id = uint256_t::from_uint64(bytes[5]);
+		order.maker_amount = uint256_t::from_uint64(bytes[6] + 1U);
+		order.taker_amount = uint256_t::from_uint64(bytes[7] + 1U);
+		order.timestamp = uint256_t::from_uint64(1'700'000'000'000ULL + bytes[8]);
 		order.side = bytes[0] & 1U;
 		order.signature_type = bytes[1] & 3U;
 		const bool neg_risk = (bytes[2] & 1U) != 0;
@@ -90,6 +94,14 @@ inline void fuzz_eip712_hex(std::span<const std::uint8_t> bytes) {
 			(bytes[4] & 1U) ? crypto::chains::AMOY : crypto::chains::POLYGON;
 		(void)order.struct_hash();
 		(void)order.type_hash(neg_risk, chain, v3);
+
+		static const Result<crypto::PrivateKey> fixed_key = crypto::PrivateKey::from_hex(
+			"0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
+		if (fixed_key && !order.maker.is_zero()) {
+			order.signer = order.maker;
+			order.signature_type = static_cast<std::uint8_t>(crypto::SignatureType::Poly1271);
+			(void)crypto::sign_order_v2_poly1271(*fixed_key, order, neg_risk, chain, v3);
+		}
 	}
 }
 

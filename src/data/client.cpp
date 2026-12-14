@@ -33,11 +33,19 @@ const glz::generic_u64* unwrap_array(const glz::generic_u64& root) {
 const glz::generic_u64* unwrap_object(const glz::generic_u64& root) {
 	if (!root.is_object())
 		return nullptr;
-	if (const glz::generic_u64* data = detail::find_field(root, "data");
-		data && data->is_object()) {
-		return data;
-	}
+	if (const glz::generic_u64* data = detail::find_field(root, "data"))
+		return data->is_object() ? data : nullptr;
 	return &root;
+}
+
+const glz::generic_u64* unwrap_first_object(const glz::generic_u64& root) {
+	if (const glz::generic_u64* obj = unwrap_object(root))
+		return obj;
+	if (const glz::generic_u64* arr = unwrap_array(root);
+		arr && !arr->get_array().empty() && arr->get_array().front().is_object()) {
+		return &arr->get_array().front();
+	}
+	return nullptr;
 }
 
 Position parse_position_node(const glz::generic_u64& node) {
@@ -224,9 +232,12 @@ Result<HealthStatus> Client::health() {
 	const glz::generic_u64* data = unwrap_object(*root);
 	if (!data)
 		return std::unexpected(Error::parse("Data status response must be a JSON object"));
+	const std::optional<std::string> computed_at = detail::opt_string(*data, "computed_at");
+	if (!computed_at || computed_at->empty())
+		return std::unexpected(Error::parse("Missing computed_at in status response"));
 
 	HealthStatus status;
-	status.computed_at = detail::str_or_empty(*data, "computed_at");
+	status.computed_at = *computed_at;
 	status.age_seconds = detail::opt_i64(*data, "age_seconds").value_or(0);
 	if (const glz::generic_u64* serving = detail::find_field(*data, "serving");
 		serving && serving->is_object()) {
@@ -405,21 +416,18 @@ Result<UserValue> Client::value(const ValueRequest& request) {
 	if (!root)
 		return std::unexpected(root.error());
 
-	const glz::generic_u64* obj = unwrap_object(*root);
-	if (!obj) {
-		if (const glz::generic_u64* arr = unwrap_array(*root);
-			arr && !arr->get_array().empty() && arr->get_array().front().is_object()) {
-			obj = &arr->get_array().front();
-		} else {
-			return std::unexpected(Error::parse("Missing value data object"));
-		}
-	}
+	const glz::generic_u64* obj = unwrap_first_object(*root);
+	if (!obj)
+		return std::unexpected(Error::parse("Missing value data object"));
+	const std::optional<double> val = detail::opt_double(*obj, "value");
+	if (!val)
+		return std::unexpected(Error::parse("Missing value field in response"));
 
 	UserValue out;
 	out.proxy_wallet = detail::str_or_empty(*obj, "proxy_wallet");
 	if (out.proxy_wallet.empty())
 		out.proxy_wallet = detail::str_or_empty(*obj, "user");
-	out.value = detail::opt_double(*obj, "value").value_or(0.0);
+	out.value = *val;
 	return out;
 }
 
@@ -463,14 +471,17 @@ Result<LiveVolume> Client::live_volume(const LiveVolumeRequest& request) {
 	const Result<glz::generic_u64> root = impl_->get_json("/live-volume" + query.build());
 	if (!root)
 		return std::unexpected(root.error());
-	const glz::generic_u64* obj = unwrap_object(*root);
+	const glz::generic_u64* obj = unwrap_first_object(*root);
 	if (!obj)
 		return std::unexpected(Error::parse("Missing live-volume data object"));
+	const std::optional<double> total = detail::opt_double(*obj, "taker_volume_total").or_else([&] {
+		return detail::opt_double(*obj, "total");
+	});
+	if (!total)
+		return std::unexpected(Error::parse("Missing total field in live-volume response"));
 
 	LiveVolume out;
-	out.total = detail::opt_double(*obj, "taker_volume_total")
-					.or_else([&] { return detail::opt_double(*obj, "total"); })
-					.value_or(0.0);
+	out.total = *total;
 	const glz::generic_u64* conds = detail::find_field(*obj, "conditions");
 	if (!conds)
 		conds = detail::find_field(*obj, "markets");
@@ -558,6 +569,10 @@ Result<std::string> Client::get_trades(const TradeFilter& filter) {
 		query.add("user", *filter.taker);
 	if (filter.limit)
 		query.add("limit", static_cast<std::int64_t>(*filter.limit));
+	if (filter.before)
+		query.add("before", *filter.before);
+	if (filter.after)
+		query.add("after", *filter.after);
 	if (filter.cursor)
 		query.add("cursor", *filter.cursor);
 	return impl_->get_raw("/trades" + query.build());

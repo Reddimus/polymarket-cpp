@@ -23,6 +23,7 @@
 #include <cstring>
 #include <iomanip>
 #include <locale>
+#include <openssl/crypto.h>
 #include <secp256k1.h>
 #include <secp256k1_recovery.h>
 #include <sstream>
@@ -52,6 +53,7 @@ secp256k1_context* secp_ctx() {
 
 std::string Signature::to_hex() const {
 	std::ostringstream oss;
+	oss.imbue(std::locale::classic());
 	oss << "0x";
 	for (auto b : r) {
 		oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
@@ -132,7 +134,7 @@ struct PrivateKey::Impl {
 	bool initialized{false};
 	std::array<std::uint8_t, 32> raw_key{};
 
-	~Impl() { std::fill(raw_key.begin(), raw_key.end(), std::uint8_t{0}); }
+	~Impl() { OPENSSL_cleanse(raw_key.data(), raw_key.size()); }
 };
 
 PrivateKey::PrivateKey() : impl_(std::make_unique<Impl>()) {}
@@ -175,12 +177,15 @@ Result<PrivateKey> PrivateKey::from_hex(std::string_view hex) {
 		int hi = nibble(hex[i * 2]);
 		int lo = nibble(hex[i * 2 + 1]);
 		if (hi < 0 || lo < 0) {
+			OPENSSL_cleanse(bytes.data(), bytes.size());
 			return std::unexpected(Error::validation("Invalid hex character"));
 		}
 		bytes[i] = static_cast<std::uint8_t>((hi << 4) | lo);
 	}
 
-	return from_bytes(bytes);
+	Result<PrivateKey> out = from_bytes(bytes);
+	OPENSSL_cleanse(bytes.data(), bytes.size());
+	return out;
 }
 
 Result<std::array<std::uint8_t, 65>> PrivateKey::public_key() const {

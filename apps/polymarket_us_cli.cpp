@@ -40,6 +40,7 @@ struct Args {
 	bool public_health = false;
 	bool public_markets = false;
 	int public_limit = 5;
+	bool public_book_set = false;
 	std::string public_book_slug;
 	bool pretty = false;
 	std::string parse_error;
@@ -69,6 +70,7 @@ Args parse_args(int argc, char** argv) {
 				}
 			}
 		} else if (tok == "--public-book" && i + 1 < argc) {
+			a.public_book_set = true;
 			a.public_book_slug = argv[++i];
 		} else if (tok == "--credentials" && i + 1 < argc) {
 			a.credentials_path = argv[++i];
@@ -107,18 +109,24 @@ void print_help() {
 /// retry-vs-not without parsing free-text. The classification is
 /// best-effort string matching; clearer error categories on the
 /// underlying Result type would be a future improvement.
-std::string classify_error(const std::string& message) {
-	if (message.find("credentials") != std::string::npos)
+std::string classify_error(const std::string& message,
+						   std::optional<pm::ErrorCode> code = std::nullopt) {
+	if (code == pm::ErrorCode::AuthError || message.find("credentials") != std::string::npos ||
+		message.find("HTTP 401") != std::string::npos ||
+		message.find("HTTP 403") != std::string::npos) {
 		return "auth";
-	if (message.find("HTTP 401") != std::string::npos ||
-		message.find("HTTP 403") != std::string::npos)
-		return "auth";
-	if (message.find("HTTP 4") != std::string::npos)
+	}
+	if (code == pm::ErrorCode::ValidationError || code == pm::ErrorCode::BadRequestError ||
+		message.find("HTTP 4") != std::string::npos) {
 		return "bad_request";
-	if (message.find("HTTP 5") != std::string::npos)
+	}
+	if (code == pm::ErrorCode::NetworkError || code == pm::ErrorCode::TimeoutError ||
+		code == pm::ErrorCode::ServerError || code == pm::ErrorCode::RateLimitError ||
+		message.find("HTTP 5") != std::string::npos ||
+		message.find("timeout") != std::string::npos ||
+		message.find("CURLE_") != std::string::npos) {
 		return "transport";
-	if (message.find("timeout") != std::string::npos || message.find("CURLE_") != std::string::npos)
-		return "transport";
+	}
 	return "unknown";
 }
 
@@ -294,8 +302,12 @@ std::string load_text_file(const std::string& path, std::string& err_out) {
 	std::ostringstream buf;
 	buf << in.rdbuf();
 	std::string s = buf.str();
-	while (!s.empty() &&
-		   (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t'))
+	auto is_ws = [](char ch) { return ch == '\n' || ch == '\r' || ch == ' ' || ch == '\t'; };
+	std::size_t start = 0;
+	while (start < s.size() && is_ws(s[start]))
+		++start;
+	s.erase(0, start);
+	while (!s.empty() && is_ws(s.back()))
 		s.pop_back();
 	return s;
 }
@@ -349,7 +361,7 @@ bool load_credentials(const std::string& path, pm::us::Credentials& out, std::st
 int cmd_get_account(pm::us::Client& c) {
 	pm::Result<std::string> r = c.get_account();
 	if (!r.has_value())
-		return emit_err(classify_error(r.error().message()), r.error().message());
+		return emit_err(classify_error(r.error().message(), r.error().code()), r.error().message());
 	emit_ok(wrap_body(*r));
 	return 0;
 }
@@ -357,7 +369,7 @@ int cmd_get_account(pm::us::Client& c) {
 int cmd_get_balance(pm::us::Client& c) {
 	pm::Result<std::string> r = c.get_balance();
 	if (!r.has_value())
-		return emit_err(classify_error(r.error().message()), r.error().message());
+		return emit_err(classify_error(r.error().message(), r.error().code()), r.error().message());
 	emit_ok(wrap_body(*r));
 	return 0;
 }
@@ -365,7 +377,7 @@ int cmd_get_balance(pm::us::Client& c) {
 int cmd_get_positions(pm::us::Client& c) {
 	pm::Result<std::string> r = c.get_positions();
 	if (!r.has_value())
-		return emit_err(classify_error(r.error().message()), r.error().message());
+		return emit_err(classify_error(r.error().message(), r.error().code()), r.error().message());
 	emit_ok(wrap_body(*r));
 	return 0;
 }
@@ -376,7 +388,7 @@ int cmd_get_order(pm::us::Client& c, const glz_node& params) {
 		return emit_err("bad_request", "get_order requires params.order_id");
 	pm::Result<std::string> r = c.get_order_by_id(*order_id);
 	if (!r.has_value())
-		return emit_err(classify_error(r.error().message()), r.error().message());
+		return emit_err(classify_error(r.error().message(), r.error().code()), r.error().message());
 	emit_ok(wrap_body(*r));
 	return 0;
 }
@@ -393,7 +405,7 @@ int cmd_get_orders(pm::us::Client& c, const glz_node& params) {
 		f.cursor = *v;
 	pm::Result<std::string> r = c.get_orders(f);
 	if (!r.has_value())
-		return emit_err(classify_error(r.error().message()), r.error().message());
+		return emit_err(classify_error(r.error().message(), r.error().code()), r.error().message());
 	emit_ok(wrap_body(*r));
 	return 0;
 }
@@ -404,7 +416,7 @@ int cmd_cancel_order(pm::us::Client& c, const glz_node& params) {
 		return emit_err("bad_request", "cancel_order requires params.order_id");
 	pm::Result<void> r = c.cancel_order(*order_id);
 	if (!r.has_value())
-		return emit_err(classify_error(r.error().message()), r.error().message());
+		return emit_err(classify_error(r.error().message(), r.error().code()), r.error().message());
 	glz_node empty;
 	empty = glz_node::object_t{}; // operator=(const object_t&), NOT variant-ctor
 	emit_ok(empty);
@@ -457,7 +469,7 @@ int cmd_place_order(pm::us::Client& c, const glz_node& params) {
 
 	pm::Result<std::string> r = c.place_order(req);
 	if (!r.has_value())
-		return emit_err(classify_error(r.error().message()), r.error().message());
+		return emit_err(classify_error(r.error().message(), r.error().code()), r.error().message());
 	emit_ok(wrap_body(*r));
 	return 0;
 }
@@ -470,7 +482,8 @@ int run_public_command(const Args& args) {
 	if (args.public_health) {
 		const pm::Result<pm::us::HealthStatus> r = client.get_health_typed();
 		if (!r)
-			return emit_err(classify_error(r.error().message()), r.error().message());
+			return emit_err(classify_error(r.error().message(), r.error().code()),
+							r.error().message());
 		if (args.pretty) {
 			std::cout << "Polymarket US Gateway: " << r->status << '\n';
 			return 0;
@@ -494,7 +507,8 @@ int run_public_command(const Args& args) {
 		}
 		const pm::Result<std::vector<pm::us::Market>> markets = client.get_markets_typed(f);
 		if (!markets)
-			return emit_err(classify_error(markets.error().message()), markets.error().message());
+			return emit_err(classify_error(markets.error().message(), markets.error().code()),
+							markets.error().message());
 		std::cout << std::left << std::setw(38) << "SLUG" << "  " << std::setw(8) << "TICK"
 				  << "  QUESTION\n";
 		std::cout << std::string(86, '-') << '\n';
@@ -505,18 +519,20 @@ int run_public_command(const Args& args) {
 		}
 		return 0;
 	}
-	if (!args.public_book_slug.empty()) {
+	if (args.public_book_set) {
 		if (!args.pretty) {
 			const pm::Result<std::string> raw = client.get_orderbook(args.public_book_slug);
 			if (!raw)
-				return emit_err(classify_error(raw.error().message()), raw.error().message());
+				return emit_err(classify_error(raw.error().message(), raw.error().code()),
+								raw.error().message());
 			emit_ok(wrap_body(*raw));
 			return 0;
 		}
 		const pm::Result<pm::us::OrderBook> book =
 			client.get_orderbook_typed(args.public_book_slug);
 		if (!book)
-			return emit_err(classify_error(book.error().message()), book.error().message());
+			return emit_err(classify_error(book.error().message(), book.error().code()),
+							book.error().message());
 		std::cout << "Orderbook: " << book->market_slug << " (" << book->bids.size() << " bids, "
 				  << book->asks.size() << " asks)\n";
 		const std::size_t rows =
@@ -554,7 +570,7 @@ int main(int argc, char** argv) {
 		std::cout << "polymarket-us-cli " << kVersion << '\n';
 		return 0;
 	}
-	if (args.public_health || args.public_markets || !args.public_book_slug.empty()) {
+	if (args.public_health || args.public_markets || args.public_book_set) {
 		return run_public_command(args);
 	}
 	if (args.credentials_path.empty()) {

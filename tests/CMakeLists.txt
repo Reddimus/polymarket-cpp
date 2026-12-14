@@ -78,7 +78,8 @@ target_link_libraries(polymarket_parse_benchmark PRIVATE
 )
 target_compile_features(polymarket_parse_benchmark PRIVATE cxx_std_23)
 add_test(NAME polymarket_parse_benchmark
-         COMMAND polymarket_parse_benchmark $<$<OR:$<CONFIG:Debug>,$<BOOL:${POLYMARKET_ENABLE_SANITIZERS}>>:--no-timing>)
+         COMMAND polymarket_parse_benchmark
+                 $<$<OR:$<CONFIG:Debug>,$<BOOL:${POLYMARKET_ENABLE_SANITIZERS}>,$<BOOL:${POLYMARKET_ENABLE_THREAD_SANITIZER}>,$<BOOL:${POLYMARKET_BUILD_FUZZERS}>>:--no-timing>)
 # Generous 30s wall-clock timeout. The benchmark itself completes in
 # ~0.1s; the timeout exists to fail-fast on a pathological regression
 # (e.g., quadratic parse) rather than hang CI for 6 hours.

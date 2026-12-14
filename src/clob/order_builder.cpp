@@ -25,15 +25,17 @@ struct AssetSelection {
 	std::uint8_t protocol_version{2};
 };
 
-Amounts assign_amounts(Side side, std::uint64_t usdc, std::uint64_t shares) {
+Result<Amounts> assign_amounts(Side side, std::uint64_t usdc, std::uint64_t shares) {
+	if (usdc == 0 || shares == 0)
+		return std::unexpected(Error::validation("Order maker and taker amounts must be positive"));
 	if (side == Side::Buy)
-		return {uint256_t::from_uint64(usdc), uint256_t::from_uint64(shares)};
-	return {uint256_t::from_uint64(shares), uint256_t::from_uint64(usdc)};
+		return Amounts{uint256_t::from_uint64(usdc), uint256_t::from_uint64(shares)};
+	return Amounts{uint256_t::from_uint64(shares), uint256_t::from_uint64(usdc)};
 }
 
 Result<Amounts> compute_limit_amounts(const std::optional<Side>& side,
 									  const std::optional<Decimal>& price,
-									  const std::optional<Decimal>& size) {
+									  const std::optional<Decimal>& size, TickSize tick_size) {
 	if (!side)
 		return std::unexpected(Error::validation("side is required"));
 	if (!price)
@@ -42,8 +44,10 @@ Result<Amounts> compute_limit_amounts(const std::optional<Side>& side,
 		return std::unexpected(Error::validation("size is required for limit orders"));
 	if (size->raw() <= 0)
 		return std::unexpected(Error::validation("size must be positive"));
-	if (*price < Decimal::from_double(0.001) || *price > Decimal::from_double(0.999))
-		return std::unexpected(Error::validation("price must be between 0.001 and 0.999"));
+	const Decimal min_tick = to_decimal(tick_size);
+	const Decimal max_price = Decimal::ONE - min_tick;
+	if (*price < min_tick || *price > max_price)
+		return std::unexpected(Error::validation("price is outside allowed tick range"));
 
 	const std::uint64_t shares = size->to_uint64_scaled(6);
 	const std::uint64_t price_scaled = price->to_uint64_scaled(6);
@@ -53,18 +57,18 @@ Result<Amounts> compute_limit_amounts(const std::optional<Side>& side,
 
 Result<Amounts> compute_market_amounts(const std::optional<Side>& side,
 									   const std::optional<Decimal>& amount, bool is_usdc,
-									   const std::optional<Decimal>& price) {
+									   const std::optional<Decimal>& price, TickSize tick_size) {
 	if (!side)
 		return std::unexpected(Error::validation("side is required"));
 	if (!amount)
 		return std::unexpected(Error::validation("amount is required for market orders"));
 
-	const Decimal effective_price = price.value_or(
-		(*side == Side::Buy) ? Decimal::from_double(0.999) : Decimal::from_double(0.001));
-	if (amount->raw() <= 0 || effective_price < Decimal("0.001") ||
-		effective_price > Decimal("0.999")) {
+	const Decimal min_tick = to_decimal(tick_size);
+	const Decimal max_price = Decimal::ONE - min_tick;
+	const Decimal effective_price = price.value_or((*side == Side::Buy) ? max_price : min_tick);
+	if (amount->raw() <= 0 || effective_price < min_tick || effective_price > max_price) {
 		return std::unexpected(
-			Error::validation("Market amount must be positive and price must be 0.001..0.999"));
+			Error::validation("Market amount must be positive and price within tick bounds"));
 	}
 
 	const std::uint64_t amount_scaled = amount->to_uint64_scaled(6);
@@ -75,6 +79,15 @@ Result<Amounts> compute_market_amounts(const std::optional<Side>& side,
 	}
 	const std::uint64_t usdc = detail::mul_div(amount_scaled, price_scaled, kScale);
 	return assign_amounts(*side, usdc, amount_scaled);
+}
+
+Result<void> validate_order_flags(OrderType order_type, std::optional<bool> post_only) {
+	if (post_only.value_or(false) &&
+		(order_type == OrderType::FOK || order_type == OrderType::FAK)) {
+		return std::unexpected(
+			Error::validation("post_only is only supported on GTC and GTD orders"));
+	}
+	return {};
 }
 
 uint256_t default_v1_expiration() {
@@ -112,6 +125,8 @@ Result<SignableOrder> assemble_v1(const std::optional<uint256_t>& token_id, Side
 		return std::unexpected(
 			Error::validation("signature type POLY_1271 is not supported for V1 orders"));
 	}
+	if (const Result<void> valid = validate_order_flags(order_type, post_only); !valid)
+		return std::unexpected(valid.error());
 	const std::uint64_t salt = salt_override.value_or(generate_salt());
 	SignableOrder signable;
 	signable.order.salt = uint256_t::from_uint64(salt);
@@ -151,6 +166,8 @@ assemble_v2(const std::optional<uint256_t>& token_id, const std::optional<uint25
 	}
 	if (expiration && *expiration < 0)
 		return std::unexpected(Error::validation("expiration must be non-negative"));
+	if (const Result<void> valid = validate_order_flags(order_type, post_only); !valid)
+		return std::unexpected(valid.error());
 	const Timestamp ts = timestamp_ms.value_or(now_ms());
 	if (ts < 0)
 		return std::unexpected(Error::validation("timestamp must be non-negative"));
@@ -188,7 +205,7 @@ assemble_v2(const std::optional<uint256_t>& token_id, const std::optional<uint25
 Result<SignableOrder> OrderBuilder<Limit>::build() const try {
 	if (!side_.has_value())
 		return std::unexpected(Error::validation("Order side is required"));
-	const Result<Amounts> amounts = compute_limit_amounts(side_, price_, size_);
+	const Result<Amounts> amounts = compute_limit_amounts(side_, price_, size_, tick_size_);
 	if (!amounts)
 		return std::unexpected(amounts.error());
 	return assemble_v1(token_id_, *side_, *amounts, maker_, signer_, taker_, signature_type_,
@@ -201,7 +218,7 @@ Result<SignableOrder> OrderBuilder<Limit>::build() const try {
 Result<SignableOrderV2> OrderBuilder<Limit>::build_v2() const try {
 	if (!side_.has_value())
 		return std::unexpected(Error::validation("Order side is required"));
-	const Result<Amounts> amounts = compute_limit_amounts(side_, price_, size_);
+	const Result<Amounts> amounts = compute_limit_amounts(side_, price_, size_, tick_size_);
 	if (!amounts)
 		return std::unexpected(amounts.error());
 	return assemble_v2(token_id_, position_id_, *side_, *amounts, maker_, signer_, signature_type_,
@@ -218,7 +235,8 @@ Result<SignableOrderV2> OrderBuilder<Limit>::build_v2() const try {
 Result<SignableOrder> OrderBuilder<Market>::build() const try {
 	if (!side_.has_value())
 		return std::unexpected(Error::validation("Order side is required"));
-	const Result<Amounts> amounts = compute_market_amounts(side_, amount_, is_usdc_, price_);
+	const Result<Amounts> amounts =
+		compute_market_amounts(side_, amount_, is_usdc_, price_, tick_size_);
 	if (!amounts)
 		return std::unexpected(amounts.error());
 	return assemble_v1(token_id_, *side_, *amounts, maker_, signer_, taker_, signature_type_,
@@ -231,7 +249,8 @@ Result<SignableOrder> OrderBuilder<Market>::build() const try {
 Result<SignableOrderV2> OrderBuilder<Market>::build_v2() const try {
 	if (!side_.has_value())
 		return std::unexpected(Error::validation("Order side is required"));
-	const Result<Amounts> amounts = compute_market_amounts(side_, amount_, is_usdc_, price_);
+	const Result<Amounts> amounts =
+		compute_market_amounts(side_, amount_, is_usdc_, price_, tick_size_);
 	if (!amounts)
 		return std::unexpected(amounts.error());
 	return assemble_v2(token_id_, position_id_, *side_, *amounts, maker_, signer_, signature_type_,

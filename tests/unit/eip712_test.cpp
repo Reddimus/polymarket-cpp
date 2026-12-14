@@ -1,8 +1,10 @@
 /// @file eip712_test.cpp
 /// @brief Unit tests for EIP-712 typed data hashing
 
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cstring>
 
 #include "polymarket/crypto/eip712.hpp"
 #include "polymarket/crypto/secp256k1.hpp"
@@ -20,6 +22,18 @@ TEST_CASE("EIP-712 Domain Separator", "[crypto][eip712]") {
 
 		auto hash = domain.separator_hash();
 		REQUIRE(hash.size() == 32);
+
+		// ClobAuthDomain hashes the 3-field EIP712Domain(name, version, chainId) typeHash
+		std::array<std::uint8_t, 128> expected_buf{};
+		const Keccak256Hash dom_th =
+			keccak256("EIP712Domain(string name,string version,uint256 chainId)");
+		const Keccak256Hash name_h = keccak256("ClobAuthDomain");
+		const Keccak256Hash ver_h = keccak256("1");
+		std::memcpy(expected_buf.data(), dom_th.data(), 32);
+		std::memcpy(expected_buf.data() + 32, name_h.data(), 32);
+		std::memcpy(expected_buf.data() + 64, ver_h.data(), 32);
+		expected_buf[127] = 137;
+		REQUIRE(hash == keccak256(expected_buf));
 	}
 
 	SECTION("Exchange Domain") {
@@ -268,7 +282,7 @@ TEST_CASE("CLOB V2 and Exchange V3 contracts, domains, and EIP-712 vectors",
 		REQUIRE(hash_to_hex(order.type_hash(false, chains::POLYGON, true)) ==
 				"0x85a30e7ad479f56f231f7d0c27203c57743bc521f1bfb2c0ae0ca5f826c4bf03");
 
-		// Poly1271 Solady EIP-1271 wrapped signature format check
+		// Poly1271 Solady EIP-1271 wrapped signature format + ECDSA recovery check
 		const auto key = PrivateKey::from_hex(
 			"0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
 		REQUIRE(key);
@@ -280,5 +294,40 @@ TEST_CASE("CLOB V2 and Exchange V3 contracts, domains, and EIP-712 vectors",
 		// 4 (u16 len)
 		REQUIRE(wrapped->size() == 2 + 130 + 64 + 64 + (186 * 2) + 4);
 		REQUIRE(wrapped->ends_with("00ba")); // 186 == 0x00ba
+
+		const auto inner_sig = Signature::from_hex(wrapped->substr(0, 132));
+		REQUIRE(inner_sig);
+		const Keccak256Hash solady_th =
+			keccak256("TypedDataSign(Order contents,string name,string version,uint256 chainId,"
+					  "address verifyingContract,bytes32 salt)"
+					  "Order(uint256 salt,address maker,address signer,uint256 tokenId,"
+					  "uint256 makerAmount,uint256 takerAmount,uint8 side,uint8 signatureType,"
+					  "uint256 timestamp,bytes32 metadata,bytes32 builder)");
+		const Keccak256Hash dw_name = keccak256("DepositWallet");
+		const Keccak256Hash dw_ver = keccak256("1");
+		const Keccak256Hash contents = order.struct_hash();
+		std::array<std::uint8_t, 224> tds{};
+		std::memcpy(tds.data(), solady_th.data(), 32);
+		std::memcpy(tds.data() + 32, contents.data(), 32);
+		std::memcpy(tds.data() + 64, dw_name.data(), 32);
+		std::memcpy(tds.data() + 96, dw_ver.data(), 32);
+		tds[159] = 137;
+		std::memcpy(tds.data() + 172, order.signer.bytes.data(), 20);
+		const Keccak256Hash tds_hash = keccak256(tds);
+		const Keccak256Hash app_sep = EIP712Domain::exchange_v2(chains::POLYGON).separator_hash();
+		std::array<std::uint8_t, 66> dgst{};
+		dgst[0] = 0x19;
+		dgst[1] = 0x01;
+		std::memcpy(dgst.data() + 2, app_sep.data(), 32);
+		std::memcpy(dgst.data() + 34, tds_hash.data(), 32);
+		const auto recovered = recover_address(keccak256(dgst), *inner_sig);
+		REQUIRE(recovered);
+		REQUIRE(*recovered == *key->address());
+
+		OrderV2 mismatch = order;
+		mismatch.signer = Address::from_hex("0x0000000000000000000000000000000000000001");
+		REQUIRE_FALSE(sign_order_v2_poly1271(*key, mismatch, false, chains::POLYGON, false));
+		mismatch.signer = Address{};
+		REQUIRE_FALSE(sign_order_v2_poly1271(*key, mismatch, false, chains::POLYGON, false));
 	}
 }

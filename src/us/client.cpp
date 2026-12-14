@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <locale>
+#include <openssl/crypto.h>
 #include <sstream>
 
 #include "polymarket/crypto/ed25519.hpp"
@@ -222,8 +223,8 @@ struct Client::Impl {
 
 Client::Client(std::string_view authed_host, std::string_view public_host)
 	: impl_(std::make_unique<Impl>()) {
-	impl_->authed_host = std::string(authed_host);
-	impl_->public_host = std::string(public_host);
+	impl_->authed_host = detail::trim_trailing_slash(authed_host);
+	impl_->public_host = detail::trim_trailing_slash(public_host);
 }
 
 Client::~Client() = default;
@@ -239,15 +240,19 @@ Result<void> Client::set_credentials(Credentials creds) {
 		return std::unexpected(decoded.error());
 	}
 	if (decoded->size() != 64) {
+		const std::size_t got = decoded->size();
+		OPENSSL_cleanse(decoded->data(), decoded->size());
 		std::ostringstream msg;
-		msg << "Polymarket US secret must decode to 64 bytes (seed||pub); " << "got "
-			<< decoded->size() << " bytes";
+		msg << "Polymarket US secret must decode to 64 bytes (seed||pub); " << "got " << got
+			<< " bytes";
 		return std::unexpected(Error::validation(msg.str()));
 	}
 	// First 32 bytes are the Ed25519 seed per docs.polymarket.us.
 	std::array<std::uint8_t, 32> seed{};
 	std::memcpy(seed.data(), decoded->data(), 32);
+	OPENSSL_cleanse(decoded->data(), decoded->size());
 	Result<crypto::Ed25519PrivateKey> key = crypto::Ed25519PrivateKey::from_seed(seed);
+	OPENSSL_cleanse(seed.data(), seed.size());
 	if (!key.has_value()) {
 		return std::unexpected(key.error());
 	}
@@ -722,8 +727,7 @@ Position parse_us_position_node(const glz::generic_u64& item, std::string_view f
 	if (p.avg_price.empty())
 		p.avg_price = parse_money_node(item, "avgPx").value;
 	p.current_price = parse_money_node(item, "currentPrice").value;
-	if (p.current_price.empty())
-		p.current_price = parse_money_node(item, "cashValue").value;
+	p.cash_value = parse_money_node(item, "cashValue").value;
 	p.unrealized_pnl = parse_money_node(item, "unrealizedPnl").value;
 	return p;
 }
@@ -868,6 +872,13 @@ Result<std::vector<Balance>> Client::get_balance_typed() {
 		return out;
 	}
 	if (root->is_object()) {
+		const bool has_any_field =
+			detail::find_field(*root, "currency") || detail::find_field(*root, "buyingPower") ||
+			detail::find_field(*root, "available") || detail::find_field(*root, "locked") ||
+			detail::find_field(*root, "currentBalance") || detail::find_field(*root, "total");
+		if (!has_any_field)
+			return std::unexpected(
+				Error::parse("Balance object missing recognized balance fields"));
 		Balance b;
 		b.currency = detail::str_or_empty(*root, "currency");
 		b.available = stringify_scalar(*root, "buyingPower");

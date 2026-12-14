@@ -109,6 +109,10 @@ struct HeartbeatResponseWire {
 	std::optional<std::int64_t> timestamp;
 };
 
+struct DropNotificationsWire {
+	std::vector<std::string> ids;
+};
+
 } // namespace wire
 
 namespace {
@@ -140,9 +144,18 @@ PostOrderV1Wire to_wire_v1(const SignedOrder& order) {
 	return wire;
 }
 
-PostOrderV2Wire to_wire_v2(const SignedOrderV2& order) {
+Result<PostOrderV2Wire> to_wire_v2(const SignedOrderV2& order) {
+	for (std::size_t i = 0; i < 24; ++i) {
+		if (order.order.salt.bytes[i] != 0)
+			return std::unexpected(Error::validation("OrderV2 salt exceeds 53-bit integer limit"));
+	}
+	const std::uint64_t salt_u64 = order.order.salt.to_uint64();
+	constexpr std::uint64_t kIeee754MaxSafe = (std::uint64_t{1} << 53) - 1;
+	if (salt_u64 > kIeee754MaxSafe)
+		return std::unexpected(Error::validation("OrderV2 salt exceeds 53-bit integer limit"));
+
 	PostOrderV2Wire wire;
-	wire.order.salt = order.order.salt.to_uint64();
+	wire.order.salt = salt_u64;
 	wire.order.maker = order.order.maker.to_checksum();
 	wire.order.signer = order.order.signer.to_checksum();
 	wire.order.tokenId = order.order.token_id.to_decimal_string();
@@ -166,8 +179,11 @@ std::string extract_path(std::string_view url) {
 	const std::size_t scheme = url.find("://");
 	if (scheme != std::string_view::npos) {
 		const std::size_t slash = url.find('/', scheme + 3);
-		if (slash != std::string_view::npos)
-			return std::string(url.substr(slash));
+		if (slash != std::string_view::npos) {
+			const std::size_t query = url.find('?', slash);
+			const std::size_t end = query == std::string_view::npos ? url.size() : query;
+			return std::string(url.substr(slash, end - slash));
+		}
 	}
 	return "/";
 }
@@ -257,7 +273,11 @@ struct Client::Impl {
 	std::map<std::string, bool> neg_risk_cache;
 	std::map<std::string, std::uint32_t> fee_rate_cache;
 
-	explicit Impl(ClientConfig cfg) : http(cfg), config(std::move(cfg)) {}
+	explicit Impl(ClientConfig cfg) : http(cfg), config(std::move(cfg)) {
+		config.base_url = detail::trim_trailing_slash(config.base_url);
+		config.data_url = detail::trim_trailing_slash(config.data_url);
+		config.geoblock_url = detail::trim_trailing_slash(config.geoblock_url);
+	}
 
 	Result<std::string> get_timestamp(bool force_server = false) {
 		if (!force_server && !config.use_server_time) {
@@ -283,7 +303,7 @@ struct Client::Impl {
 	}
 
 	Result<void> add_l2_auth(http::Request& req, bool attach_builder = false) {
-		if (!authenticated || !api_creds.has_value())
+		if (!authenticated || !api_creds.has_value() || !signer_addr.has_value())
 			return std::unexpected(Error::auth("API credentials not available"));
 		const ApiKeyCredentials& creds = *api_creds;
 		const Result<std::string> clock = get_timestamp();
@@ -298,6 +318,7 @@ struct Client::Impl {
 		if (!sig)
 			return std::unexpected(sig.error());
 
+		req.header("POLY_ADDRESS", signer_addr->to_checksum());
 		req.header("POLY_API_KEY", creds.api_key);
 		req.header("POLY_SIGNATURE", *sig);
 		req.header("POLY_TIMESTAMP", timestamp);
@@ -463,7 +484,7 @@ Result<void> Client::set_builder_credentials(const BuilderKeyCredentials& creden
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
 	if (credentials.api_key.empty() || credentials.api_secret.empty() ||
-		credentials.passphrase.empty()) {
+		credentials.passphrase.empty() || !crypto::base64_decode(credentials.api_secret)) {
 		return std::unexpected(Error::validation("Invalid builder credentials"));
 	}
 	impl_->builder_creds = credentials;
@@ -1110,6 +1131,8 @@ Result<SignedOrderV2> Client::sign_order_v2(const crypto::PrivateKey& key,
 											std::optional<bool> neg_risk_override) {
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
+	if (order.protocol_version != 2 && order.protocol_version != 3)
+		return std::unexpected(Error::validation("OrderV2 protocol_version must be 2 or 3"));
 	const bool is_v3 = order.protocol_version == 3;
 	bool neg = false;
 	if (!is_v3) {
@@ -1157,20 +1180,37 @@ Result<PostOrderResponse> Client::post_order(const SignedOrder& order) {
 		impl_->send_json(http::Method::POST, impl_->config.base_url + "/order", *body, true, true);
 	if (!root)
 		return std::unexpected(root.error());
-	return detail::parse_post_order_node(*root);
+	Result<PostOrderResponse> parsed = detail::parse_post_order_node(*root);
+	if (!parsed)
+		return parsed;
+	if (!parsed->success) {
+		return std::unexpected(
+			Error::bad_request(parsed->error_msg.value_or("Order rejected by exchange")));
+	}
+	return parsed;
 }
 
 Result<PostOrderResponse> Client::post_order(const SignedOrderV2& order) {
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
-	const Result<std::string> body = detail::write_json_typed(to_wire_v2(order));
+	const Result<PostOrderV2Wire> wire = to_wire_v2(order);
+	if (!wire)
+		return std::unexpected(wire.error());
+	const Result<std::string> body = detail::write_json_typed(*wire);
 	if (!body)
 		return std::unexpected(body.error());
 	const Result<glz::generic_u64> root =
 		impl_->send_json(http::Method::POST, impl_->config.base_url + "/order", *body, true, true);
 	if (!root)
 		return std::unexpected(root.error());
-	return detail::parse_post_order_node(*root);
+	Result<PostOrderResponse> parsed = detail::parse_post_order_node(*root);
+	if (!parsed)
+		return parsed;
+	if (!parsed->success) {
+		return std::unexpected(
+			Error::bad_request(parsed->error_msg.value_or("Order rejected by exchange")));
+	}
+	return parsed;
 }
 
 Result<std::vector<PostOrderResponse>> Client::post_orders(const std::vector<SignedOrder>& orders) {
@@ -1202,8 +1242,12 @@ Client::post_orders(const std::vector<SignedOrderV2>& orders) {
 
 	std::vector<PostOrderV2Wire> payload;
 	payload.reserve(orders.size());
-	for (const SignedOrderV2& o : orders)
-		payload.push_back(to_wire_v2(o));
+	for (const SignedOrderV2& o : orders) {
+		const Result<PostOrderV2Wire> wire = to_wire_v2(o);
+		if (!wire)
+			return std::unexpected(wire.error());
+		payload.push_back(*wire);
+	}
 	const Result<std::string> body = detail::write_json_typed(payload);
 	if (!body)
 		return std::unexpected(body.error());
@@ -1458,11 +1502,14 @@ Result<std::vector<NotificationResponse>> Client::notifications() {
 VoidResult Client::delete_notifications(const std::vector<std::string>& notification_ids) {
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
-	http::QueryBuilder query;
-	for (const std::string& id : notification_ids)
-		query.add("ids", id);
-	const Result<http::Response> resp = impl_->send(
-		http::Method::DEL, impl_->config.base_url + "/notifications" + query.build(), {}, true);
+	if (notification_ids.empty())
+		return std::unexpected(Error::validation("notification_ids must not be empty"));
+	const Result<std::string> body =
+		detail::write_json_typed(DropNotificationsWire{.ids = notification_ids});
+	if (!body)
+		return std::unexpected(body.error());
+	const Result<http::Response> resp =
+		impl_->send(http::Method::DEL, impl_->config.base_url + "/notifications", *body, true);
 	if (!resp)
 		return std::unexpected(resp.error());
 	return {};

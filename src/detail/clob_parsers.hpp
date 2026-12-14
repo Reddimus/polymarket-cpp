@@ -205,6 +205,8 @@ inline Result<clob::OpenOrderResponse> parse_open_order_node(const glz::generic_
 	out.price = decimal_or_zero(node, "price");
 	out.original_size = decimal_or_zero(node, "original_size");
 	out.size_matched = decimal_or_zero(node, "size_matched");
+	if (out.original_size.raw() < 0 || out.size_matched.raw() < 0)
+		return std::unexpected(Error::parse("Order sizes must be non-negative"));
 	out.remaining_size = out.original_size >= out.size_matched
 							 ? (out.original_size - out.size_matched)
 							 : Decimal::ZERO;
@@ -312,12 +314,23 @@ inline Result<clob::PostOrderResponse> parse_post_order_node(const glz::generic_
 		return std::unexpected(Error::parse("Post order response must be a JSON object"));
 	const std::optional<bool> success = opt_bool(node, "success");
 	const std::optional<std::string> order_id = opt_string(node, "orderID");
-	if (!success || !*success || !order_id || order_id->empty())
+	const std::optional<std::string> err_msg = opt_string(node, "errorMsg");
+	if (!success)
+		return std::unexpected(Error::parse("Order response does not confirm acceptance"));
+	if (!*success) {
+		clob::PostOrderResponse rejected;
+		rejected.order_id = order_id.value_or("");
+		rejected.success = false;
+		rejected.error_msg = err_msg;
+		rejected.status = str_or_empty(node, "status");
+		return rejected;
+	}
+	if (!order_id || order_id->empty())
 		return std::unexpected(Error::parse("Order response does not confirm acceptance"));
 	clob::PostOrderResponse out;
 	out.order_id = *order_id;
 	out.success = true;
-	out.error_msg = opt_string(node, "errorMsg");
+	out.error_msg = err_msg;
 	out.status = str_or_empty(node, "status");
 	if (const glz::generic_u64* hashes = find_field(node, "transactionsHashes");
 		hashes && hashes->is_array()) {

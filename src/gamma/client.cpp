@@ -44,13 +44,18 @@ std::vector<std::string> parse_string_list(const glz::generic_u64& node, std::st
 	return out;
 }
 
+std::string parse_id_text(const glz::generic_u64& node) {
+	std::string id = detail::str_or_empty(node, "id");
+	if (id.empty()) {
+		if (const std::optional<std::int64_t> num = detail::opt_i64(node, "id"))
+			id = std::to_string(*num);
+	}
+	return id;
+}
+
 Tag parse_tag_node(const glz::generic_u64& node) {
 	Tag t;
-	t.id = detail::str_or_empty(node, "id");
-	if (t.id.empty()) {
-		if (const std::optional<std::int64_t> num = detail::opt_i64(node, "id"))
-			t.id = std::to_string(*num);
-	}
+	t.id = parse_id_text(node);
 	t.label = detail::str_or_empty(node, "label");
 	t.slug = detail::str_or_empty(node, "slug");
 	t.force_show = detail::opt_bool(node, "forceShow").value_or(false);
@@ -61,11 +66,7 @@ Result<Market> parse_market_node(const glz::generic_u64& node) {
 	if (!node.is_object())
 		return std::unexpected(Error::parse("Gamma market must be a JSON object"));
 	Market m;
-	m.id = detail::str_or_empty(node, "id");
-	if (m.id.empty()) {
-		if (const std::optional<std::int64_t> num = detail::opt_i64(node, "id"))
-			m.id = std::to_string(*num);
-	}
+	m.id = parse_id_text(node);
 	m.question = detail::str_or_empty(node, "question");
 	m.condition_id = detail::str_or_empty(node, "conditionId");
 	m.slug = detail::str_or_empty(node, "slug");
@@ -95,7 +96,7 @@ Result<Event> parse_event_node(const glz::generic_u64& node) {
 	if (!node.is_object())
 		return std::unexpected(Error::parse("Gamma event must be a JSON object"));
 	Event e;
-	e.id = detail::str_or_empty(node, "id");
+	e.id = parse_id_text(node);
 	e.ticker = detail::str_or_empty(node, "ticker");
 	e.slug = detail::str_or_empty(node, "slug");
 	e.title = detail::str_or_empty(node, "title");
@@ -133,7 +134,7 @@ Result<Series> parse_series_node(const glz::generic_u64& node) {
 	if (!node.is_object())
 		return std::unexpected(Error::parse("Gamma series must be a JSON object"));
 	Series s;
-	s.id = detail::str_or_empty(node, "id");
+	s.id = parse_id_text(node);
 	s.ticker = detail::str_or_empty(node, "ticker");
 	s.slug = detail::str_or_empty(node, "slug");
 	s.title = detail::str_or_empty(node, "title");

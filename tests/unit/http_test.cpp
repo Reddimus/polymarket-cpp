@@ -2,6 +2,7 @@
 
 #include "../../src/detail/json.hpp"
 #include "polymarket/clob/client.hpp"
+#include "polymarket/crypto/hmac.hpp"
 #include "polymarket/http/client.hpp"
 #include "polymarket/us/client.hpp"
 
@@ -621,6 +622,7 @@ TEST_CASE("CLOB V2 REST endpoints serialize Glaze payloads and decode responses"
 		const RecordedRequest sent = srv.last();
 		REQUIRE(sent.method == "POST");
 		REQUIRE(sent.target == "/order");
+		REQUIRE(sent.headers.at("poly_address") == signer->to_checksum());
 		REQUIRE(sent.headers.at("poly_builder_api_key") == "b-key");
 		glz::generic_u64 body;
 		REQUIRE_FALSE(glz::read_json(body, sent.body));
@@ -628,6 +630,9 @@ TEST_CASE("CLOB V2 REST endpoints serialize Glaze payloads and decode responses"
 		REQUIRE(order_obj.at("side").get<std::string>() == "BUY");
 		REQUIRE(order_obj.at("signature").get<std::string>().starts_with("0x"));
 		REQUIRE(body.get_object().at("deferExec").get<bool>() == true);
+
+		// Builder credentials reject non-base64 secrets.
+		REQUIRE_FALSE(c->set_builder_credentials({"b-key", "!not-base64!", "b-pass"}));
 	}
 
 	SECTION("Authenticated cancel, orders, trades, balance, notifications, scoring, heartbeat, "
@@ -672,12 +677,20 @@ TEST_CASE("CLOB V2 REST endpoints serialize Glaze payloads and decode responses"
 			LoopbackServer srv(http_response(
 				200,
 				R"({"balance":"250.5","allowances":{"0xE111180000d2663C0091e4f400237545B87B996B":"1000.0"}})"));
-			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin() + "/"});
 			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
-			const auto ba = c->balance_allowance({});
+			const auto ba = c->balance_allowance(
+				{.asset_type = polymarket::clob::AssetType::Conditional, .token_id = tok});
 			REQUIRE(ba);
 			REQUIRE(ba->balance == polymarket::Decimal("250.5"));
 			REQUIRE(ba->allowance == polymarket::Decimal("1000"));
+			const RecordedRequest bal_req = srv.last();
+			REQUIRE(bal_req.target.starts_with("/balance-allowance?"));
+			REQUIRE(bal_req.headers.at("poly_address") == signer->to_checksum());
+			const auto expected_sig = polymarket::crypto::generate_l2_signature(
+				"AA==", bal_req.headers.at("poly_timestamp"), "GET", "/balance-allowance", "");
+			REQUIRE(expected_sig);
+			REQUIRE(bal_req.headers.at("poly_signature") == *expected_sig);
 			REQUIRE(c->update_balance_allowance({}));
 		}
 		{
@@ -689,7 +702,39 @@ TEST_CASE("CLOB V2 REST endpoints serialize Glaze payloads and decode responses"
 			const auto n = c->notifications();
 			REQUIRE(n);
 			REQUIRE(n->size() == 1);
+			REQUIRE_FALSE(c->delete_notifications({}));
 			REQUIRE(c->delete_notifications({"n1"}));
+			const RecordedRequest del_req = srv.last();
+			REQUIRE(del_req.method == "DELETE");
+			REQUIRE(del_req.target == "/notifications");
+			REQUIRE(del_req.body == R"({"ids":["n1"]})");
+		}
+		{
+			LoopbackServer srv(
+				http_response(200, R"({"success":false,"errorMsg":"INVALID_ORDER_MIN_SIZE"})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			polymarket::clob::SignedOrder ord{};
+			ord.signature.v = 27;
+			const auto rej = c->post_order(ord);
+			REQUIRE_FALSE(rej);
+			REQUIRE(rej.error().message().find("INVALID_ORDER_MIN_SIZE") != std::string::npos);
+		}
+		{
+			LoopbackServer srv(http_response(
+				200,
+				R"([{"success":true,"orderID":"ok-1","status":"live"},{"success":false,"errorMsg":"INSUFFICIENT_BALANCE","orderID":""}])"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			polymarket::clob::SignedOrder ord{};
+			ord.signature.v = 27;
+			const auto batch = c->post_orders({ord, ord});
+			REQUIRE(batch);
+			REQUIRE(batch->size() == 2);
+			REQUIRE(batch->at(0).success);
+			REQUIRE(batch->at(0).order_id == "ok-1");
+			REQUIRE_FALSE(batch->at(1).success);
+			REQUIRE(batch->at(1).error_msg == "INSUFFICIENT_BALANCE");
 		}
 		{
 			LoopbackServer srv(http_response(200, R"({"scoring":true})"));
