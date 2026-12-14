@@ -4,6 +4,7 @@ project(polymarket-cpp VERSION 0.6.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 if(PROJECT_IS_TOP_LEVEL)
     set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 endif()
@@ -77,23 +78,23 @@ if((POLYMARKET_ENABLE_SANITIZERS OR POLYMARKET_ENABLE_THREAD_SANITIZER) AND MSVC
 endif()
 
 if(POLYMARKET_BUILD_FUZZERS)
-    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR MSVC)
         message(FATAL_ERROR "POLYMARKET_BUILD_FUZZERS requires LLVM Clang with libFuzzer")
     endif()
     if(POLYMARKET_ENABLE_THREAD_SANITIZER)
         message(FATAL_ERROR "POLYMARKET_BUILD_FUZZERS cannot be combined with ThreadSanitizer")
     endif()
     include(CheckCXXSourceCompiles)
-    set(_POLYMARKET_SAVED_FLAGS "${CMAKE_REQUIRED_FLAGS}")
-    set(_POLYMARKET_SAVED_LINK_OPTS "${CMAKE_REQUIRED_LINK_OPTIONS}")
-    set(CMAKE_REQUIRED_FLAGS "-fsanitize=fuzzer")
-    set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=fuzzer")
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_FLAGS "-fsanitize=fuzzer-no-link,address,undefined")
+    set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=fuzzer,address,undefined")
+    unset(POLYMARKET_HAS_LIBFUZZER CACHE)
     check_cxx_source_compiles(
         "#include <cstddef>\n#include <cstdint>\nextern \"C\" int LLVMFuzzerTestOneInput(const std::uint8_t*, std::size_t) { return 0; }"
         POLYMARKET_HAS_LIBFUZZER
     )
-    set(CMAKE_REQUIRED_FLAGS "${_POLYMARKET_SAVED_FLAGS}")
-    set(CMAKE_REQUIRED_LINK_OPTIONS "${_POLYMARKET_SAVED_LINK_OPTS}")
+    cmake_pop_check_state()
     if(NOT POLYMARKET_HAS_LIBFUZZER)
         message(FATAL_ERROR
             "Selected Clang compiler lacks libFuzzer runtime; use LLVM Clang (e.g. clang++-19 or Homebrew LLVM)")
@@ -188,61 +189,64 @@ if(POLYMARKET_BUILD_APPS)
     add_subdirectory(apps)
 endif()
 
-# Install targets
-set(POLYMARKET_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/polymarket")
-
-install(TARGETS
-    polymarket_hash
-    polymarket_core
-    polymarket_http
-    polymarket_crypto
-    polymarket_clob
-    polymarket_gamma
-    polymarket_data
-    polymarket_us
-    polymarket
-    secp256k1
-    EXPORT polymarketTargets
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-)
-install(DIRECTORY include/polymarket DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-
-configure_package_config_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/polymarketConfig.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/polymarketConfig.cmake
-    INSTALL_DESTINATION ${POLYMARKET_INSTALL_CMAKEDIR}
-)
-write_basic_package_version_file(
-    ${CMAKE_CURRENT_BINARY_DIR}/polymarketConfigVersion.cmake
-    VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMajorVersion
-)
-export(EXPORT polymarketTargets
-    FILE ${CMAKE_CURRENT_BINARY_DIR}/polymarketTargets.cmake
-    NAMESPACE polymarket::
-)
-install(EXPORT polymarketTargets
-    FILE polymarketTargets.cmake
-    NAMESPACE polymarket::
-    DESTINATION ${POLYMARKET_INSTALL_CMAKEDIR}
-)
-install(FILES
-    ${CMAKE_CURRENT_BINARY_DIR}/polymarketConfig.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/polymarketConfigVersion.cmake
-    DESTINATION ${POLYMARKET_INSTALL_CMAKEDIR}
-)
-
+# Install targets (skip when built with sanitizers or fuzzer coverage)
 add_library(polymarket::polymarket ALIAS polymarket)
-install(FILES "${PROJECT_SOURCE_DIR}/LICENSE"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/polymarket")
-install(FILES "${secp256k1_SOURCE_DIR}/COPYING"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/polymarket/secp256k1")
-install(FILES "${glaze_SOURCE_DIR}/LICENSE"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/polymarket"
-    RENAME "glaze-LICENSE")
+
+if(NOT (POLYMARKET_BUILD_FUZZERS OR POLYMARKET_ENABLE_SANITIZERS OR POLYMARKET_ENABLE_THREAD_SANITIZER))
+    set(POLYMARKET_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/polymarket")
+
+    install(TARGETS
+        polymarket_hash
+        polymarket_core
+        polymarket_http
+        polymarket_crypto
+        polymarket_clob
+        polymarket_gamma
+        polymarket_data
+        polymarket_us
+        polymarket
+        secp256k1
+        EXPORT polymarketTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    )
+    install(DIRECTORY include/polymarket DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+    configure_package_config_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/polymarketConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/polymarketConfig.cmake
+        INSTALL_DESTINATION ${POLYMARKET_INSTALL_CMAKEDIR}
+    )
+    write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/polymarketConfigVersion.cmake
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion
+    )
+    export(EXPORT polymarketTargets
+        FILE ${CMAKE_CURRENT_BINARY_DIR}/polymarketTargets.cmake
+        NAMESPACE polymarket::
+    )
+    install(EXPORT polymarketTargets
+        FILE polymarketTargets.cmake
+        NAMESPACE polymarket::
+        DESTINATION ${POLYMARKET_INSTALL_CMAKEDIR}
+    )
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/polymarketConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/polymarketConfigVersion.cmake
+        DESTINATION ${POLYMARKET_INSTALL_CMAKEDIR}
+    )
+
+    install(FILES "${PROJECT_SOURCE_DIR}/LICENSE"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/polymarket")
+    install(FILES "${secp256k1_SOURCE_DIR}/COPYING"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/polymarket/secp256k1")
+    install(FILES "${glaze_SOURCE_DIR}/LICENSE"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/polymarket"
+        RENAME "glaze-LICENSE")
+endif()
 
 if((POLYMARKET_ENABLE_SANITIZERS OR POLYMARKET_BUILD_FUZZERS) AND NOT MSVC)
     target_link_options(polymarket_core INTERFACE -fsanitize=address,undefined)
