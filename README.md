@@ -1,5 +1,7 @@
 # polymarket-cpp
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Reddimus)
+
 Third-party C++23 client with selected Polymarket US REST/WebSocket
 methods, signing helpers, and legacy CLOB modules.
 
