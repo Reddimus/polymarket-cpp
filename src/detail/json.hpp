@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -150,12 +151,12 @@ inline std::optional<double> opt_double(const glz::generic_u64& node, std::strin
 		const std::string& text = v->get<std::string>();
 		if (text.empty())
 			return std::nullopt;
-		double out = 0.0;
-		const std::from_chars_result parsed =
-			std::from_chars(text.data(), text.data() + text.size(), out);
-		if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
-			std::isfinite(out)) {
-			return out;
+		if (!std::isspace(static_cast<unsigned char>(text.front())) &&
+			!std::isspace(static_cast<unsigned char>(text.back()))) {
+			double out = 0.0;
+			if (!glz::read<kReadOptions>(out, text) && std::isfinite(out)) {
+				return out;
+			}
 		}
 	}
 	return std::nullopt;
