@@ -256,7 +256,9 @@ Result<Response> Client::execute(const Request& request) {
 	set(CURLOPT_TCP_KEEPINTVL, keepalive_secs);
 	set(CURLOPT_FORBID_REUSE, 0L);
 #ifdef CURL_HTTP_VERSION_2TLS
-	set(CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_2TLS));
+	const curl_version_info_data* version_info = curl_version_info(CURLVERSION_NOW);
+	if (version_info && (version_info->features & CURL_VERSION_HTTP2) != 0)
+		set(CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_2TLS));
 #endif
 	// Custom headers can contain credentials; do not forward them through redirects.
 	set(CURLOPT_FOLLOWLOCATION, config_.follow_redirects && merged.empty() ? 1L : 0L);

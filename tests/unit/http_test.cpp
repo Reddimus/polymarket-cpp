@@ -483,6 +483,15 @@ TEST_CASE("HTTP transport reuses TCP keep-alive connections across requests", "[
 		close_socket(conn);
 		close_socket(listener);
 	});
+	struct ListenerGuard {
+		Socket& sock;
+		std::thread& thread;
+		~ListenerGuard() {
+			close_socket(sock);
+			if (thread.joinable())
+				thread.join();
+		}
+	} guard{listener, server};
 
 	polymarket::http::Client client;
 	const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/ping";
