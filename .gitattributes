@@ -1,0 +1,3 @@
+# Byte-exact test data: a CRLF checkout would change parser input and corpus bytes.
+tests/fixtures/** -text
+tests/fuzz/corpus/** -text

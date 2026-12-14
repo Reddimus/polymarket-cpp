@@ -19,29 +19,29 @@ namespace polymarket {
 
 /// HTTP response for retry logic
 struct HttpResponse {
-	int status_code{0};
-	std::string body;
-	std::string content_type;
+	int status_code{0};			///< HTTP status code
+	std::string body{};			///< Response body
+	std::string content_type{}; ///< Response Content-Type header
 };
 
 /// Retry policy configuration
 /// Fields ordered for minimal padding; narrowed types reduce cache footprint.
 struct RetryPolicy {
-	std::chrono::milliseconds initial_delay{100};
-	std::chrono::milliseconds max_delay{10000};
-	double backoff_multiplier{2.0};
-	double jitter_factor{0.1};	  ///< Random jitter as fraction of delay
-	std::uint8_t max_attempts{3}; ///< max 255 attempts
-	bool retry_on_network_error{true};
-	bool retry_on_rate_limit{true};
-	bool retry_on_server_error{true}; ///< 5xx errors
+	std::chrono::milliseconds initial_delay{100}; ///< Base backoff delay
+	std::chrono::milliseconds max_delay{10000};	  ///< Maximum backoff cap
+	double backoff_multiplier{2.0};				  ///< Exponential factor per attempt
+	double jitter_factor{0.1};					  ///< Random jitter as fraction of delay
+	std::uint8_t max_attempts{3};				  ///< Maximum attempts (1..255)
+	bool retry_on_network_error{true};			  ///< Retry transport and timeout errors
+	bool retry_on_rate_limit{true};				  ///< Retry HTTP 429 responses
+	bool retry_on_server_error{true};			  ///< Retry HTTP 5xx responses
 };
 
 /// Result of a retry operation
 struct RetryResult {
-	std::chrono::milliseconds total_delay{0};
-	std::uint8_t attempts_made{0};
-	bool succeeded{false};
+	std::chrono::milliseconds total_delay{0}; ///< Total time spent backing off
+	std::uint8_t attempts_made{0};			  ///< Number of attempts executed
+	bool succeeded{false};					  ///< Whether an attempt succeeded
 };
 
 /// Determines if a response should be retried
@@ -107,7 +107,7 @@ struct RetryResult {
 /// @param policy Retry configuration
 /// @return Result of the operation after retries
 template <typename Operation>
-[[nodiscard]] Result<HttpResponse> with_retry(Operation&& operation, const RetryPolicy& policy) {
+[[nodiscard]] Result<HttpResponse> with_retry(Operation operation, const RetryPolicy& policy) {
 	for (std::uint8_t attempt = 1; attempt <= policy.max_attempts; ++attempt) {
 		Result<HttpResponse> result = operation();
 

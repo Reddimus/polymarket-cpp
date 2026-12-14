@@ -1,6 +1,7 @@
 # Shared hash primitive keeps core address formatting independent of crypto wrappers.
 add_library(polymarket_hash STATIC crypto/keccak.cpp)
 target_compile_features(polymarket_hash PUBLIC cxx_std_23)
+polymarket_configure_target(polymarket_hash)
 target_include_directories(polymarket_hash PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
@@ -13,6 +14,7 @@ add_library(polymarket_core STATIC
     core/rate_limit.cpp
 )
 target_compile_features(polymarket_core PUBLIC cxx_std_23)
+polymarket_configure_target(polymarket_core)
 target_link_libraries(polymarket_core PUBLIC polymarket_hash)
 target_include_directories(polymarket_core PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
@@ -23,6 +25,7 @@ target_include_directories(polymarket_core PUBLIC
 add_library(polymarket_http STATIC
     http/client.cpp
 )
+polymarket_configure_target(polymarket_http)
 target_link_libraries(polymarket_http PUBLIC polymarket_core CURL::libcurl Threads::Threads)
 if(WIN32)
     target_compile_definitions(polymarket_http PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -39,6 +42,7 @@ add_library(polymarket_crypto STATIC
     crypto/hmac.cpp
     crypto/ed25519.cpp
 )
+polymarket_configure_target(polymarket_crypto)
 target_link_libraries(polymarket_crypto PUBLIC polymarket_core OpenSSL::SSL OpenSSL::Crypto)
 # Static consumers still link the separately exported secp256k1 archive.
 target_link_libraries(polymarket_crypto PRIVATE secp256k1)
@@ -53,6 +57,7 @@ add_library(polymarket_clob STATIC
     clob/order_builder.cpp
     clob/websocket.cpp
 )
+polymarket_configure_target(polymarket_clob)
 if(NOT WIN32)
     set(_POLYMARKET_WS_TARGET PkgConfig::WEBSOCKETS)
 else()
@@ -75,7 +80,8 @@ target_include_directories(polymarket_clob PUBLIC
 add_library(polymarket_gamma STATIC
     gamma/client.cpp
 )
-target_link_libraries(polymarket_gamma PUBLIC polymarket_core CURL::libcurl)
+polymarket_configure_target(polymarket_gamma)
+target_link_libraries(polymarket_gamma PUBLIC polymarket_core polymarket_http CURL::libcurl)
 target_include_directories(polymarket_gamma PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
@@ -85,7 +91,8 @@ target_include_directories(polymarket_gamma PUBLIC
 add_library(polymarket_data STATIC
     data/client.cpp
 )
-target_link_libraries(polymarket_data PUBLIC polymarket_core CURL::libcurl)
+polymarket_configure_target(polymarket_data)
+target_link_libraries(polymarket_data PUBLIC polymarket_core polymarket_http CURL::libcurl)
 target_include_directories(polymarket_data PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
@@ -96,6 +103,7 @@ add_library(polymarket_us STATIC
     us/client.cpp
     us/ws/subscriber.cpp
 )
+polymarket_configure_target(polymarket_us)
 target_link_libraries(polymarket_us PUBLIC
     polymarket_core
     polymarket_crypto
@@ -110,14 +118,16 @@ target_include_directories(polymarket_us PUBLIC
 
 # Main SDK library (combines all)
 add_library(polymarket INTERFACE)
-target_link_libraries(polymarket INTERFACE 
-    polymarket_core 
-    polymarket_crypto 
-    polymarket_clob 
-    polymarket_gamma 
-    polymarket_data 
+target_link_libraries(polymarket INTERFACE
+    polymarket_core
+    polymarket_crypto
+    polymarket_clob
+    polymarket_gamma
+    polymarket_data
     polymarket_us
 )
 
 target_include_directories(polymarket_clob SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
+target_include_directories(polymarket_gamma SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
+target_include_directories(polymarket_data SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)
 target_include_directories(polymarket_us SYSTEM PRIVATE ${glaze_SOURCE_DIR}/include)

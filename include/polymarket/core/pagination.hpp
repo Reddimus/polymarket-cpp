@@ -17,8 +17,9 @@ namespace polymarket {
 
 /// Cursor for pagination
 struct Cursor {
-	std::string value;
+	std::string value; ///< Opaque cursor token
 
+	/// Whether cursor is empty
 	[[nodiscard]] bool empty() const noexcept { return value.empty(); }
 
 	/// Create from string
@@ -27,16 +28,17 @@ struct Cursor {
 
 /// Pagination parameters for list requests
 struct PaginationParams {
-	std::optional<std::int32_t> limit;
-	std::optional<Cursor> cursor;
+	std::optional<std::int32_t> limit; ///< Maximum items per page
+	std::optional<Cursor> cursor;	   ///< Continuation cursor
 };
 
 /// Paginated response containing items and cursor for next page
 template <typename T>
 struct PaginatedResponse {
-	std::vector<T> items;
-	std::optional<Cursor> next_cursor;
+	std::vector<T> items;			   ///< Current page items
+	std::optional<Cursor> next_cursor; ///< Next page cursor if more pages exist
 
+	/// Whether another page is available
 	[[nodiscard]] bool has_more() const noexcept {
 		return next_cursor.has_value() && !next_cursor->empty();
 	}
@@ -52,8 +54,10 @@ using Page = PaginatedResponse<T>;
 template <typename T>
 class PaginatedIterator {
 public:
+	/// Callback fetching a single page given pagination parameters
 	using FetchFunction = std::function<Result<PaginatedResponse<T>>(const PaginationParams&)>;
 
+	/// Construct a paginated iterator
 	PaginatedIterator(FetchFunction fetch, std::int32_t page_size = 100)
 		: fetch_(std::move(fetch)), page_size_(page_size) {}
 

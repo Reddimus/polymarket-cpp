@@ -18,7 +18,6 @@ namespace polymarket::crypto {
 namespace {
 
 // Keccak-256 internal state
-constexpr int KECCAK_ROUNDS = 24;
 constexpr int KECCAK_RATE = 136; // (1600 - 256*2) / 8 bytes for Keccak-256
 
 // Round constants
@@ -43,7 +42,7 @@ inline std::uint64_t rotl64(std::uint64_t x, int n) {
 }
 
 void keccak_f(std::uint64_t state[25]) {
-	for (int round = 0; round < KECCAK_ROUNDS; ++round) {
+	for (const std::uint64_t round_const : RC) {
 		// θ step
 		std::uint64_t C[5], D[5];
 		for (int x = 0; x < 5; ++x) {
@@ -77,7 +76,7 @@ void keccak_f(std::uint64_t state[25]) {
 		}
 
 		// ι step
-		state[0] ^= RC[round];
+		state[0] ^= round_const;
 	}
 }
 
@@ -93,7 +92,9 @@ Keccak256Hash keccak256(std::span<const std::uint8_t> data) {
 		for (int i = 0; i < KECCAK_RATE / 8; ++i) {
 			std::uint64_t lane = 0;
 			for (int j = 0; j < 8; ++j) {
-				lane |= static_cast<std::uint64_t>(data[offset + i * 8 + j]) << (j * 8);
+				const std::size_t idx =
+					offset + static_cast<std::size_t>(i) * 8 + static_cast<std::size_t>(j);
+				lane |= static_cast<std::uint64_t>(data[idx]) << (j * 8);
 			}
 			state[i] ^= lane;
 		}

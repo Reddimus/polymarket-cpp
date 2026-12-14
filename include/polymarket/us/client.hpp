@@ -11,6 +11,7 @@
 
 #include "polymarket/core/error.hpp"
 #include "polymarket/core/types.hpp"
+#include "polymarket/us/types.hpp"
 
 namespace polymarket::us {
 
@@ -22,55 +23,55 @@ struct Credentials {
 
 /// Filter for events
 struct EventFilter {
-	std::optional<bool> active;
-	std::optional<int> limit;
-	std::optional<std::string> cursor;
+	std::optional<bool> active;		   ///< Filter active events
+	std::optional<int> limit;		   ///< Maximum events to return
+	std::optional<std::string> cursor; ///< Pagination cursor
 };
 
 /// Filter for markets
 struct MarketFilter {
-	std::optional<std::string> event_id;
-	std::optional<bool> active;
-	std::optional<bool> closed;
-	std::optional<int> tag_id; ///< Numeric tag id from /v2/tags
-	std::optional<std::string> end_date_min;
-	std::optional<std::string> end_date_max;
-	std::optional<int> limit;
-	std::optional<int> offset;
-	std::optional<std::string> cursor;
+	std::optional<std::string> event_id;	 ///< Parent event ID filter
+	std::optional<bool> active;				 ///< Filter active markets
+	std::optional<bool> closed;				 ///< Filter closed markets
+	std::optional<int> tag_id;				 ///< Numeric tag id from /v2/tags
+	std::optional<std::string> end_date_min; ///< Minimum end date (ISO-8601)
+	std::optional<std::string> end_date_max; ///< Maximum end date (ISO-8601)
+	std::optional<int> limit;				 ///< Maximum markets to return
+	std::optional<int> offset;				 ///< Pagination offset
+	std::optional<std::string> cursor;		 ///< Pagination cursor
 };
 
 /// Candlestick request — POST /v1beta1/report/trades/stats
 struct CandleRequest {
-	std::string symbol; ///< Per docs: keyed on instrument symbol, not slug
-	std::int64_t start_time_ms = 0;
-	std::int64_t end_time_ms = 0;
-	std::string interval = "5m"; ///< 1m | 5m | 15m | 1h | 4h | 1d
+	std::string symbol;				///< Instrument symbol (not slug)
+	std::int64_t start_time_ms = 0; ///< Window start in Unix milliseconds
+	std::int64_t end_time_ms = 0;	///< Window end in Unix milliseconds
+	std::string interval = "5m";	///< Bar interval: 1m | 5m | 15m | 1h | 4h | 1d
 };
 
 /// Filter for orders
 struct OrderFilter {
-	std::optional<std::string> market_id;
-	std::optional<std::string> status;
-	std::optional<int> limit;
-	std::optional<std::string> cursor;
+	std::optional<std::string> market_id; ///< Filter by market slug
+	std::optional<std::string> status;	  ///< Filter by order status
+	std::optional<int> limit;			  ///< Maximum orders to return
+	std::optional<std::string> cursor;	  ///< Pagination cursor
 };
 
 /// Order request for Polymarket US
 struct OrderRequest {
-	std::string market_id;
+	std::string market_id; ///< Market slug
 	/// "buy"/"buy_long", "sell"/"sell_long", "buy_short", or "sell_short"
 	std::string side;
-	std::string type; ///< "limit" or "market"
-	Decimal price;	  ///< Price (for limit orders)
-	Decimal size;	  ///< Size in shares
-	std::optional<bool> post_only;
+	std::string type;			   ///< "limit" or "market"
+	Decimal price;				   ///< Price (for limit orders)
+	Decimal size;				   ///< Size in shares
+	std::optional<bool> post_only; ///< Participate-dont-initiate flag
 	std::optional<int64_t>
 		expiration; ///< Unix seconds; selects GTD unless time_in_force is explicit.
 	/// day/gtc/gtd/ioc/fok or corresponding TIME_IN_FORCE_* enum; GTC defaults.
 	std::optional<std::string> time_in_force;
 	std::optional<std::string> client_order_id; ///< Reserved; nonempty values fail explicitly.
-	std::optional<bool> manual_order_indicator;
+	std::optional<bool> manual_order_indicator; ///< True for manual, false for automatic
 };
 
 /// Selected Polymarket US REST methods; see README for coverage.
@@ -90,11 +91,14 @@ public:
 	/// @param public_host Public REST host (default: gateway.polymarket.us)
 	explicit Client(std::string_view authed_host = kAuthedHost,
 					std::string_view public_host = kPublicHost);
+	/// Destructor
 	~Client();
 
 	Client(const Client&) = delete;
 	Client& operator=(const Client&) = delete;
+	/// Move constructor
 	Client(Client&&) noexcept;
+	/// Move assignment operator
 	Client& operator=(Client&&) noexcept;
 
 	/// Set API credentials for authenticated endpoints
@@ -181,6 +185,41 @@ public:
 
 	/// Get account info
 	[[nodiscard]] Result<std::string> get_account();
+
+	// ----- Typed Endpoints (Glaze-decoded) -----
+
+	/// Health probe returning a typed status struct (GET /v1/health)
+	[[nodiscard]] Result<HealthStatus> get_health_typed();
+
+	/// List markets as typed models (GET /v1/markets)
+	[[nodiscard]] Result<std::vector<Market>> get_markets_typed(const MarketFilter& filter = {});
+
+	/// Fetch a single market as a typed model (GET /v1/markets/{id})
+	[[nodiscard]] Result<Market> get_market_typed(std::string_view market_id);
+
+	/// List events as typed models (GET /v1/events)
+	[[nodiscard]] Result<std::vector<Event>> get_events_typed(const EventFilter& filter = {});
+
+	/// Fetch a single event as a typed model (GET /v1/events/{id})
+	[[nodiscard]] Result<Event> get_event_typed(std::string_view event_id);
+
+	/// Fetch a market orderbook as a typed snapshot (GET /v1/markets/{id}/book)
+	[[nodiscard]] Result<OrderBook> get_orderbook_typed(std::string_view market_id);
+
+	/// Fetch account balances as typed models (GET /v1/account/balances)
+	[[nodiscard]] Result<std::vector<Balance>> get_balance_typed();
+
+	/// Fetch portfolio positions as typed models (GET /v1/portfolio/positions)
+	[[nodiscard]] Result<std::vector<Position>> get_positions_typed();
+
+	/// List open orders as typed models (GET /v1/orders/open)
+	[[nodiscard]] Result<std::vector<Order>> get_orders_typed(const OrderFilter& filter = {});
+
+	/// Fetch a single order as a typed model (GET /v1/order/{id})
+	[[nodiscard]] Result<Order> get_order_by_id_typed(std::string_view order_id);
+
+	/// Place an order and decode a typed response (POST /v1/orders)
+	[[nodiscard]] Result<PlaceOrderResponse> place_order_typed(const OrderRequest& request);
 
 private:
 	struct Impl;

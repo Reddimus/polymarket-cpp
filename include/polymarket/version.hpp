@@ -3,10 +3,14 @@
 /// @file version.hpp
 /// @brief Polymarket C++ SDK version information
 
+/// Major SDK version number
 #define POLYMARKET_VERSION_MAJOR 0
-#define POLYMARKET_VERSION_MINOR 5
+/// Minor SDK version number
+#define POLYMARKET_VERSION_MINOR 6
+/// Patch SDK version number
 #define POLYMARKET_VERSION_PATCH 0
-#define POLYMARKET_VERSION_STRING "0.5.0"
+/// Semantic version string
+#define POLYMARKET_VERSION_STRING "0.6.0"
 
 namespace polymarket {
 

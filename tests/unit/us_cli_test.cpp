@@ -110,6 +110,13 @@ TEST_CASE("polymarket-us-cli --version emits version and exits 0", "[us_cli][ver
 	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("polymarket-us-cli"));
 }
 
+TEST_CASE("polymarket-us-cli --help prints usage without credentials", "[us_cli][help]") {
+	CliRun r = run_cli("--help", "");
+	REQUIRE(r.exit_code == 0);
+	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("--public-markets"));
+	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("--credentials"));
+}
+
 TEST_CASE("polymarket-us-cli requires --credentials", "[us_cli][args]") {
 	CliRun r = run_cli("", R"({"command":"get_account"})");
 	REQUIRE(r.exit_code == 3);

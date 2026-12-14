@@ -27,108 +27,108 @@ namespace polymarket::clob {
 
 /// Orderbook snapshot message
 struct BookSnapshot {
-	uint256_t asset_id;
-	std::vector<OrderBookLevel> bids;
-	std::vector<OrderBookLevel> asks;
-	Timestamp timestamp;
-	std::string hash;
+	uint256_t asset_id;				  ///< Outcome token ID
+	std::vector<OrderBookLevel> bids; ///< Bid price levels
+	std::vector<OrderBookLevel> asks; ///< Ask price levels
+	Timestamp timestamp;			  ///< Event timestamp
+	std::string hash;				  ///< Orderbook state hash
 };
 
 /// Legacy single-level wrapper; current price_change arrays use MarketEvent.
 struct BookDelta {
-	uint256_t asset_id;
-	Decimal price;
-	Decimal size; // New size at price level (0 = level removed)
-	Side side;
-	Timestamp timestamp;
+	uint256_t asset_id;	 ///< Outcome token ID
+	Decimal price;		 ///< Price level
+	Decimal size;		 ///< New size at price level (0 = level removed)
+	Side side;			 ///< Order side
+	Timestamp timestamp; ///< Event timestamp
 };
 
 /// Legacy single-price wrapper; current price_change arrays use MarketEvent.
 struct PriceChange {
-	uint256_t asset_id;
-	Decimal price;
-	Side side;
-	Timestamp timestamp;
+	uint256_t asset_id;	 ///< Outcome token ID
+	Decimal price;		 ///< Updated price
+	Side side;			 ///< Order side
+	Timestamp timestamp; ///< Event timestamp
 };
 
 /// Last trade price message
 struct LastTradePriceMessage {
-	uint256_t asset_id;
-	Decimal price;
-	Timestamp timestamp;
+	uint256_t asset_id;	 ///< Outcome token ID
+	Decimal price;		 ///< Last traded price
+	Timestamp timestamp; ///< Event timestamp
 };
 
 /// Tick size change message
 struct TickSizeChange {
-	uint256_t asset_id;
-	TickSize new_tick_size;
-	Timestamp timestamp;
+	uint256_t asset_id;		///< Outcome token ID
+	TickSize new_tick_size; ///< Updated minimum tick size
+	Timestamp timestamp;	///< Event timestamp
 };
 
 /// Legacy best-bid/ask wrapper; current events use MarketEvent.
 struct BestBidAsk {
-	uint256_t asset_id;
-	std::optional<Decimal> best_bid;
-	std::optional<Decimal> best_ask;
-	Timestamp timestamp;
+	uint256_t asset_id;				 ///< Outcome token ID
+	std::optional<Decimal> best_bid; ///< Best bid price
+	std::optional<Decimal> best_ask; ///< Best ask price
+	Timestamp timestamp;			 ///< Event timestamp
 };
 
 /// Legacy new-market wrapper; current events use MarketEvent.
 struct NewMarket {
-	std::vector<uint256_t> asset_ids;
-	std::string condition_id;
-	Timestamp timestamp;
+	std::vector<uint256_t> asset_ids; ///< Associated outcome token IDs
+	std::string condition_id;		  ///< Market condition ID
+	Timestamp timestamp;			  ///< Event timestamp
 };
 
 /// Legacy resolution wrapper; current events use MarketEvent.
 struct MarketResolved {
-	std::vector<uint256_t> asset_ids;
-	std::string condition_id;
-	std::string winner; // Outcome that won
-	Timestamp timestamp;
+	std::vector<uint256_t> asset_ids; ///< Associated outcome token IDs
+	std::string condition_id;		  ///< Market condition ID
+	std::string winner;				  ///< Winning outcome label
+	Timestamp timestamp;			  ///< Event timestamp
 };
 
 /// Legacy fill wrapper; current order/trade events use UserEvent.
 struct OrderFill {
-	std::string order_id;
-	uint256_t asset_id;
-	Decimal price;
-	Decimal size;
-	Side side;
-	bool is_taker;
-	Timestamp timestamp;
-	std::optional<std::string> transaction_hash;
+	std::string order_id;						 ///< Order ID
+	uint256_t asset_id;							 ///< Outcome token ID
+	Decimal price;								 ///< Fill price
+	Decimal size;								 ///< Filled size
+	Side side;									 ///< Order side
+	bool is_taker;								 ///< True when filled as taker
+	Timestamp timestamp;						 ///< Event timestamp
+	std::optional<std::string> transaction_hash; ///< On-chain settlement tx hash
 };
 
 /// Legacy cancellation wrapper; current order events use UserEvent.
 struct OrderCancel {
-	std::string order_id;
-	uint256_t asset_id;
-	std::string reason;
-	Timestamp timestamp;
+	std::string order_id; ///< Canceled order ID
+	uint256_t asset_id;	  ///< Outcome token ID
+	std::string reason;	  ///< Cancellation reason
+	Timestamp timestamp;  ///< Event timestamp
 };
 
 /// Legacy confirmation wrapper; current trade events use UserEvent.
 struct TradeConfirm {
-	std::string trade_id;
-	std::string order_id;
-	uint256_t asset_id;
-	Decimal price;
-	Decimal size;
-	TradeStatus status;
-	Timestamp timestamp;
+	std::string trade_id; ///< Trade ID
+	std::string order_id; ///< Order ID
+	uint256_t asset_id;	  ///< Outcome token ID
+	Decimal price;		  ///< Execution price
+	Decimal size;		  ///< Executed size
+	TradeStatus status;	  ///< Settlement status
+	Timestamp timestamp;  ///< Event timestamp
 };
 
 /// Market events without a typed decoder, including price_change arrays.
 struct MarketEvent {
-	std::string event_type;
-	std::string json;
+	std::string event_type; ///< Wire event_type string
+	std::string json;		///< Complete raw JSON payload
 };
 
 /// Current user order/trade event; preserves all service fields as JSON.
 struct UserEvent {
-	std::string event_type;
-	std::string json;
+	std::string event_type; ///< Wire event_type string ("order" or "trade")
+	std::string json;		///< Complete raw JSON payload
 };
 
 /// Union of selected typed market messages and raw user events
@@ -138,8 +138,8 @@ using WsMessage = std::variant<BookSnapshot, BookDelta, PriceChange, LastTradePr
 
 /// WebSocket error
 struct WsError {
-	int code{0};
-	std::string message;
+	int code{0};		 ///< Error code
+	std::string message; ///< Diagnostic description
 };
 
 // =========================================================================
@@ -161,19 +161,19 @@ using WsStateCallback = std::function<void(bool connected)>;
 
 /// WebSocket client configuration
 struct WsConfig {
-	std::string url{"wss://ws-subscriptions-clob.polymarket.com/ws/market"};
-	// Reserved compatibility settings; reconnect explicitly with connect().
-	std::chrono::seconds reconnect_delay{5};
-	std::uint16_t max_reconnect_attempts{10};
-	bool auto_reconnect{false};
-	std::chrono::seconds ping_interval{10}; ///< Clamped to 1..10 seconds on connect.
-	bool enable_custom_features{false};		// Enables best_bid_ask, new_market, market_resolved
+	std::string url{"wss://ws-subscriptions-clob.polymarket.com/ws/market"}; ///< Endpoint URL
+	std::chrono::seconds reconnect_delay{5};  ///< Reserved compatibility reconnect delay
+	std::uint16_t max_reconnect_attempts{10}; ///< Reserved compatibility retry cap
+	bool auto_reconnect{false};				  ///< Reserved; reconnect explicitly via connect()
+	std::chrono::seconds ping_interval{10};	  ///< Clamped to 1..10 seconds on connect
+	bool enable_custom_features{false};		  ///< Enable extended market event notifications
 };
 
 /// Subscription ID for tracking active subscriptions
 struct SubscriptionId {
-	std::uint64_t id{0};
+	std::uint64_t id{0}; ///< Monotonic local registration ID
 
+	/// Whether this subscription handle is non-zero
 	[[nodiscard]] bool valid() const noexcept { return id != 0; }
 };
 
@@ -201,12 +201,15 @@ public:
 	/// With credentials; the default URL becomes /ws/user. A custom URL selects the channel.
 	WebSocketClient(WsConfig config, Credentials credentials);
 
+	/// Destructor (disconnects active worker thread)
 	~WebSocketClient();
 
 	// Non-copyable but moveable
 	WebSocketClient(const WebSocketClient&) = delete;
 	WebSocketClient& operator=(const WebSocketClient&) = delete;
+	/// Move constructor
 	WebSocketClient(WebSocketClient&&) noexcept;
+	/// Move assignment operator
 	WebSocketClient& operator=(WebSocketClient&&) noexcept;
 
 	// =========================================================================

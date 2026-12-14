@@ -195,3 +195,72 @@ TEST_CASE("Market orders reject zero amounts, invalid prices and overflow",
 	builder.amount_usdc(Decimal("1")).price(Decimal("0"));
 	REQUIRE_FALSE(builder.build());
 }
+
+TEST_CASE("CLOB V2 and Exchange V3 OrderBuilder options and validation", "[clob][order][v2][v3]") {
+	const Address signer = Address::from_hex("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266");
+	const Address deposit_wallet = Address::from_hex("0xaDEFf2158d668f64308C62ef227C5CcaCAAf976D");
+	const uint256_t token_id = uint256_t::from_uint64(101);
+	const uint256_t position_id = uint256_t::from_uint64(999);
+	Bytes32 meta;
+	meta.bytes.fill(0x11);
+	Bytes32 bcode;
+	bcode.bytes.fill(0x22);
+
+	SECTION("V2 token limit order carries metadata, builder_code, defer_exec, and zero default "
+			"expiration") {
+		auto builder = LimitOrderBuilder::create(signer, signer, SignatureType::EOA,
+												 TickSize::Hundredth, 0, false);
+		builder.token_id(token_id)
+			.side(Side::Buy)
+			.metadata(meta)
+			.builder_code(bcode)
+			.defer_exec(true)
+			.timestamp(1'700'000'000'000LL)
+			.salt(7);
+		builder.price(Decimal("0.50")).size(Decimal("100"));
+
+		const auto res = builder.build_v2();
+		REQUIRE(res);
+		REQUIRE(res->protocol_version == 2);
+		REQUIRE(res->order.token_id == token_id);
+		REQUIRE(res->order.maker_amount == uint256_t::from_uint64(50'000'000));
+		REQUIRE(res->order.taker_amount == uint256_t::from_uint64(100'000'000));
+		REQUIRE(res->order.metadata == meta);
+		REQUIRE(res->order.builder == bcode);
+		REQUIRE(res->order.expiration.is_zero());
+		REQUIRE(res->defer_exec == true);
+	}
+
+	SECTION("V3 position_id selects Exchange V3 and rejects simultaneous token_id + position_id") {
+		auto builder = LimitOrderBuilder::create(signer, signer, SignatureType::EOA,
+												 TickSize::Hundredth, 0, false);
+		builder.position_id(position_id).side(Side::Sell);
+		builder.price(Decimal("0.40")).size(Decimal("50"));
+		const auto v3 = builder.build_v2();
+		REQUIRE(v3);
+		REQUIRE(v3->protocol_version == 3);
+		REQUIRE(v3->order.token_id == position_id);
+
+		builder.token_id(token_id);
+		const auto both = builder.build_v2();
+		REQUIRE_FALSE(both);
+		REQUIRE(both.error().code() == ErrorCode::ValidationError);
+	}
+
+	SECTION("Poly1271 sets signer to deposit wallet maker on V2 and fails on V1") {
+		auto v2_builder = LimitOrderBuilder::create(signer, deposit_wallet, SignatureType::Poly1271,
+													TickSize::Hundredth, 0, false);
+		v2_builder.token_id(token_id).side(Side::Buy);
+		v2_builder.price(Decimal("0.50")).size(Decimal("10"));
+
+		const auto v2_res = v2_builder.build_v2();
+		REQUIRE(v2_res);
+		REQUIRE(v2_res->order.maker == deposit_wallet);
+		REQUIRE(v2_res->order.signer == deposit_wallet);
+		REQUIRE(v2_res->order.signature_type == static_cast<std::uint8_t>(SignatureType::Poly1271));
+
+		const auto v1_res = v2_builder.build();
+		REQUIRE_FALSE(v1_res);
+		REQUIRE(v1_res.error().code() == ErrorCode::ValidationError);
+	}
+}

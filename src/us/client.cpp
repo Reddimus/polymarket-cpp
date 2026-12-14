@@ -190,6 +190,9 @@ struct Client::Impl {
 			return std::unexpected(sig_b64.error());
 		}
 
+		if (!credentials.has_value()) {
+			return std::unexpected(Error::auth("Polymarket US credentials not configured"));
+		}
 		std::string url = authed_host;
 		url += path;
 		http::Request req;
@@ -560,6 +563,384 @@ Result<std::string> Client::get_account() {
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
 	return impl_->authed_request(http::Method::GET, "/v1/account", "");
+}
+
+// ----- Typed Response Parsers & Methods -----
+
+namespace {
+
+std::string stringify_scalar(const glz::generic_u64& node, std::string_view key) {
+	const glz::generic_u64* v = detail::find_field(node, key);
+	if (!v || v->is_null())
+		return {};
+	if (v->is_string())
+		return v->get<std::string>();
+	if (v->is_number()) {
+		std::string rendered;
+		(void)glz::write_json(*v, rendered);
+		return rendered;
+	}
+	return {};
+}
+
+MoneyAmount parse_money_node(const glz::generic_u64& node, std::string_view key) {
+	MoneyAmount out;
+	const glz::generic_u64* field = detail::find_field(node, key);
+	if (!field || field->is_null())
+		return out;
+	if (field->is_object()) {
+		out.value = stringify_scalar(*field, "value");
+		out.currency = detail::str_or_empty(*field, "currency");
+	} else {
+		out.value = stringify_scalar(node, key);
+		out.currency = "USD";
+	}
+	return out;
+}
+
+Market parse_us_market_node(const glz::generic_u64& node) {
+	Market m;
+	m.id = stringify_scalar(node, "id");
+	m.question = detail::str_or_empty(node, "question");
+	m.slug = detail::str_or_empty(node, "slug");
+	m.category = detail::str_or_empty(node, "category");
+	m.market_type = detail::str_or_empty(node, "marketType");
+	m.description = detail::str_or_empty(node, "description");
+	m.start_date = detail::str_or_empty(node, "startDate");
+	m.end_date = detail::str_or_empty(node, "endDate");
+	m.active = detail::opt_bool(node, "active").value_or(false);
+	m.closed = detail::opt_bool(node, "closed").value_or(false);
+	m.archived = detail::opt_bool(node, "archived").value_or(false);
+	m.min_tick_size = detail::opt_double(node, "orderPriceMinTickSize").value_or(0.0);
+	if (const glz::generic_u64* sides = detail::find_field(node, "marketSides");
+		sides && sides->is_array()) {
+		m.market_sides.reserve(sides->get_array().size());
+		for (const glz::generic_u64& item : sides->get_array()) {
+			if (!item.is_object())
+				continue;
+			MarketSide s;
+			s.id = stringify_scalar(item, "id");
+			s.identifier = detail::str_or_empty(item, "identifier");
+			s.description = detail::str_or_empty(item, "description");
+			s.price = stringify_scalar(item, "price");
+			s.is_long = detail::opt_bool(item, "long").value_or(false);
+			m.market_sides.push_back(std::move(s));
+		}
+	}
+	return m;
+}
+
+Event parse_us_event_node(const glz::generic_u64& node) {
+	Event e;
+	e.id = stringify_scalar(node, "id");
+	e.slug = detail::str_or_empty(node, "slug");
+	e.title = detail::str_or_empty(node, "title");
+	e.description = detail::str_or_empty(node, "description");
+	e.category = detail::str_or_empty(node, "category");
+	e.start_date = detail::str_or_empty(node, "startDate");
+	e.end_date = detail::str_or_empty(node, "endDate");
+	e.active = detail::opt_bool(node, "active").value_or(false);
+	e.closed = detail::opt_bool(node, "closed").value_or(false);
+	if (const glz::generic_u64* mkts = detail::find_field(node, "markets");
+		mkts && mkts->is_array()) {
+		e.markets.reserve(mkts->get_array().size());
+		for (const glz::generic_u64& item : mkts->get_array()) {
+			if (item.is_object())
+				e.markets.push_back(parse_us_market_node(item));
+		}
+	}
+	return e;
+}
+
+std::vector<OrderBookLevel> parse_us_levels(const glz::generic_u64& node, std::string_view key) {
+	std::vector<OrderBookLevel> out;
+	const glz::generic_u64* arr = detail::find_field(node, key);
+	if (!arr || !arr->is_array())
+		return out;
+	out.reserve(arr->get_array().size());
+	for (const glz::generic_u64& item : arr->get_array()) {
+		if (!item.is_object())
+			continue;
+		OrderBookLevel lvl;
+		lvl.price = parse_money_node(item, "px");
+		if (lvl.price.value.empty())
+			lvl.price = parse_money_node(item, "price");
+		lvl.quantity = stringify_scalar(item, "qty");
+		if (lvl.quantity.empty())
+			lvl.quantity = stringify_scalar(item, "quantity");
+		out.push_back(std::move(lvl));
+	}
+	return out;
+}
+
+Order parse_us_order_node(const glz::generic_u64& node) {
+	Order o;
+	o.id = stringify_scalar(node, "id");
+	if (o.id.empty())
+		o.id = stringify_scalar(node, "orderId");
+	o.market_slug = detail::str_or_empty(node, "marketSlug");
+	o.intent = detail::str_or_empty(node, "intent");
+	o.type = detail::str_or_empty(node, "type");
+	o.status = detail::str_or_empty(node, "status");
+	o.tif = detail::str_or_empty(node, "tif");
+	o.quantity = stringify_scalar(node, "quantity");
+	o.filled_quantity = stringify_scalar(node, "filledQuantity");
+	o.price = parse_money_node(node, "price");
+	o.created_at = detail::str_or_empty(node, "createdAt");
+	return o;
+}
+
+const glz::generic_u64* find_array_field(const glz::generic_u64& root,
+										 std::initializer_list<std::string_view> keys) {
+	if (root.is_array())
+		return &root;
+	if (!root.is_object())
+		return nullptr;
+	for (const std::string_view key : keys) {
+		if (const glz::generic_u64* arr = detail::find_field(root, key); arr && arr->is_array())
+			return arr;
+	}
+	return nullptr;
+}
+
+} // namespace
+
+Result<HealthStatus> Client::get_health_typed() {
+	const Result<std::string> raw = get_health();
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+	if (!root->is_object())
+		return std::unexpected(Error::parse("US health response must be a JSON object"));
+	return HealthStatus{.status = detail::str_or_empty(*root, "status")};
+}
+
+Result<std::vector<Market>> Client::get_markets_typed(const MarketFilter& filter) {
+	const Result<std::string> raw = get_markets(filter);
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+	const glz::generic_u64* arr = find_array_field(*root, {"markets", "data"});
+	if (!arr)
+		return std::unexpected(Error::parse("Missing markets array in US response"));
+	std::vector<Market> out;
+	out.reserve(arr->get_array().size());
+	for (const glz::generic_u64& item : arr->get_array()) {
+		if (item.is_object())
+			out.push_back(parse_us_market_node(item));
+	}
+	return out;
+}
+
+Result<Market> Client::get_market_typed(std::string_view market_id) {
+	const Result<std::string> raw = get_market(market_id);
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+	if (!root->is_object())
+		return std::unexpected(Error::parse("US market response must be a JSON object"));
+	const glz::generic_u64* inner = detail::find_field(*root, "market");
+	return parse_us_market_node(inner && inner->is_object() ? *inner : *root);
+}
+
+Result<std::vector<Event>> Client::get_events_typed(const EventFilter& filter) {
+	const Result<std::string> raw = get_events(filter);
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+	const glz::generic_u64* arr = find_array_field(*root, {"events", "data"});
+	if (!arr)
+		return std::unexpected(Error::parse("Missing events array in US response"));
+	std::vector<Event> out;
+	out.reserve(arr->get_array().size());
+	for (const glz::generic_u64& item : arr->get_array()) {
+		if (item.is_object())
+			out.push_back(parse_us_event_node(item));
+	}
+	return out;
+}
+
+Result<Event> Client::get_event_typed(std::string_view event_id) {
+	const Result<std::string> raw = get_event(event_id);
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+	if (!root->is_object())
+		return std::unexpected(Error::parse("US event response must be a JSON object"));
+	const glz::generic_u64* inner = detail::find_field(*root, "event");
+	return parse_us_event_node(inner && inner->is_object() ? *inner : *root);
+}
+
+Result<OrderBook> Client::get_orderbook_typed(std::string_view market_id) {
+	const Result<std::string> raw = get_orderbook(market_id);
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+	if (!root->is_object())
+		return std::unexpected(Error::parse("US orderbook response must be a JSON object"));
+	const glz::generic_u64* data = detail::find_field(*root, "marketData");
+	const glz::generic_u64& body = (data && data->is_object()) ? *data : *root;
+	OrderBook book;
+	book.market_slug = detail::str_or_empty(body, "marketSlug");
+	if (book.market_slug.empty())
+		book.market_slug = std::string(market_id);
+	book.bids = parse_us_levels(body, "bids");
+	book.asks = parse_us_levels(body, "asks");
+	return book;
+}
+
+Result<std::vector<Balance>> Client::get_balance_typed() {
+	const Result<std::string> raw = get_balance();
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+
+	std::vector<Balance> out;
+	if (const glz::generic_u64* arr = find_array_field(*root, {"balances", "data"})) {
+		for (const glz::generic_u64& item : arr->get_array()) {
+			if (!item.is_object())
+				continue;
+			Balance b;
+			b.currency = detail::str_or_empty(item, "currency");
+			b.available = stringify_scalar(item, "buyingPower");
+			if (b.available.empty())
+				b.available = stringify_scalar(item, "available");
+			b.locked = stringify_scalar(item, "locked");
+			b.total = stringify_scalar(item, "currentBalance");
+			if (b.total.empty())
+				b.total = stringify_scalar(item, "total");
+			out.push_back(std::move(b));
+		}
+		return out;
+	}
+	if (root->is_object()) {
+		Balance b;
+		b.currency = detail::str_or_empty(*root, "currency");
+		b.available = stringify_scalar(*root, "buyingPower");
+		if (b.available.empty())
+			b.available = stringify_scalar(*root, "available");
+		b.locked = stringify_scalar(*root, "locked");
+		b.total = stringify_scalar(*root, "currentBalance");
+		if (b.total.empty())
+			b.total = stringify_scalar(*root, "total");
+		out.push_back(std::move(b));
+		return out;
+	}
+	return std::unexpected(Error::parse("Unexpected US balance JSON shape"));
+}
+
+Result<std::vector<Position>> Client::get_positions_typed() {
+	const Result<std::string> raw = get_positions();
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+
+	std::vector<Position> out;
+	if (const glz::generic_u64* arr = find_array_field(*root, {"positions", "data"})) {
+		for (const glz::generic_u64& item : arr->get_array()) {
+			if (!item.is_object())
+				continue;
+			Position p;
+			p.market_slug = detail::str_or_empty(item, "marketSlug");
+			p.side = detail::str_or_empty(item, "side");
+			p.quantity = stringify_scalar(item, "netPosition");
+			if (p.quantity.empty())
+				p.quantity = stringify_scalar(item, "quantity");
+			p.avg_price = parse_money_node(item, "avgPrice").value;
+			p.current_price = parse_money_node(item, "currentPrice").value;
+			p.unrealized_pnl = parse_money_node(item, "unrealizedPnl").value;
+			out.push_back(std::move(p));
+		}
+		return out;
+	}
+	if (const glz::generic_u64* map_pos = detail::find_field(*root, "positions");
+		map_pos && map_pos->is_object()) {
+		for (const auto& [slug, item] : map_pos->get_object()) {
+			if (!item.is_object())
+				continue;
+			Position p;
+			p.market_slug = slug;
+			p.side = detail::str_or_empty(item, "side");
+			p.quantity = stringify_scalar(item, "netPosition");
+			if (p.quantity.empty())
+				p.quantity = stringify_scalar(item, "quantity");
+			p.avg_price = parse_money_node(item, "avgPrice").value;
+			p.current_price = parse_money_node(item, "currentPrice").value;
+			p.unrealized_pnl = parse_money_node(item, "unrealizedPnl").value;
+			out.push_back(std::move(p));
+		}
+		return out;
+	}
+	return std::unexpected(Error::parse("Missing positions collection in US response"));
+}
+
+Result<std::vector<Order>> Client::get_orders_typed(const OrderFilter& filter) {
+	const Result<std::string> raw = get_orders(filter);
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+	const glz::generic_u64* arr = find_array_field(*root, {"orders", "data"});
+	if (!arr)
+		return std::unexpected(Error::parse("Missing orders array in US response"));
+	std::vector<Order> out;
+	out.reserve(arr->get_array().size());
+	for (const glz::generic_u64& item : arr->get_array()) {
+		if (item.is_object())
+			out.push_back(parse_us_order_node(item));
+	}
+	return out;
+}
+
+Result<Order> Client::get_order_by_id_typed(std::string_view order_id) {
+	const Result<std::string> raw = get_order_by_id(order_id);
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+	if (!root->is_object())
+		return std::unexpected(Error::parse("US order response must be a JSON object"));
+	const glz::generic_u64* inner = detail::find_field(*root, "order");
+	return parse_us_order_node(inner && inner->is_object() ? *inner : *root);
+}
+
+Result<PlaceOrderResponse> Client::place_order_typed(const OrderRequest& request) {
+	const Result<std::string> raw = place_order(request);
+	if (!raw)
+		return std::unexpected(raw.error());
+	const Result<glz::generic_u64> root = detail::parse_generic(*raw);
+	if (!root)
+		return std::unexpected(root.error());
+	if (!root->is_object())
+		return std::unexpected(Error::parse("US place_order response must be a JSON object"));
+	const glz::generic_u64* inner = detail::find_field(*root, "order");
+	const glz::generic_u64& obj = (inner && inner->is_object()) ? *inner : *root;
+	PlaceOrderResponse out;
+	out.order_id = stringify_scalar(obj, "id");
+	if (out.order_id.empty())
+		out.order_id = stringify_scalar(obj, "orderId");
+	out.status = detail::str_or_empty(obj, "status");
+	out.market_slug = detail::str_or_empty(obj, "marketSlug");
+	out.raw_json = *raw;
+	return out;
 }
 
 } // namespace polymarket::us

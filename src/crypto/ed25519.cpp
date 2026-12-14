@@ -164,6 +164,7 @@ Result<std::pair<std::string, std::string>> generate_us_auth_headers(std::string
 																	 std::string_view secret_key,
 																	 std::string_view method,
 																	 std::string_view path) {
+	(void)key_id;
 	// Get current timestamp
 	auto now = std::chrono::system_clock::now();
 	auto timestamp =

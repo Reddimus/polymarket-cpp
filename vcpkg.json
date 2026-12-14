@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "polymarket-cpp",
+  "version": "0.6.0",
+  "dependencies": [
+    "openssl",
+    "curl",
+    "libwebsockets"
+  ],
+  "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489"
+}

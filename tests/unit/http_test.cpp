@@ -446,36 +446,305 @@ TEST_CASE("CLOB pacing accounts for every retry", "[http][clob][retry]") {
 	REQUIRE(result.error().code() == polymarket::ErrorCode::RateLimitError);
 	REQUIRE(server.count() == 1);
 }
-TEST_CASE("Unimplemented CLOB operations cannot fabricate cancellations or empty accounts",
-		  "[http][clob][scope]") {
+TEST_CASE("HTTP transport reuses TCP keep-alive connections across requests", "[http][keepalive]") {
+	initialize_sockets();
+	Socket listener = ::socket(AF_INET, SOCK_STREAM, 0);
+	REQUIRE(listener != kInvalidSocket);
+	sockaddr_in addr{};
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	addr.sin_port = 0;
+	REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+	REQUIRE(::listen(listener, 4) == 0);
+	AddressLength len = sizeof(addr);
+	::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len);
+	const std::uint16_t port = ntohs(addr.sin_port);
+
+	std::atomic<int> accepts{0};
+	std::thread server([&] {
+		const Socket conn = ::accept(listener, nullptr, nullptr);
+		if (conn == kInvalidSocket)
+			return;
+		accepts.fetch_add(1);
+		const std::string reply =
+			"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+		std::array<char, 2048> buf{};
+		for (int i = 0; i < 2; ++i) {
+			std::string req;
+			while (req.find("\r\n\r\n") == std::string::npos) {
+				const SocketIoResult n = ::recv(conn, buf.data(), static_cast<int>(buf.size()), 0);
+				if (n <= 0)
+					break;
+				req.append(buf.data(), static_cast<std::size_t>(n));
+			}
+			(void)::send(conn, reply.data(), static_cast<int>(reply.size()), 0);
+		}
+		close_socket(conn);
+		close_socket(listener);
+	});
+
+	polymarket::http::Client client;
+	const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/ping";
+	REQUIRE(client.get(url));
+	REQUIRE(client.get(url));
+	server.join();
+	REQUIRE(accepts.load() == 1);
+	REQUIRE(client.stats().request_count == 2);
+	REQUIRE(client.stats().reused_connections >= 1);
+}
+
+TEST_CASE("Unauthenticated CLOB account methods fail with AuthError before network",
+		  "[http][clob][auth]") {
 	LoopbackServer server(http_response(200, "{}"));
 	auto client = polymarket::clob::Client::create({.base_url = server.origin()});
 	REQUIRE(client);
-	REQUIRE(
-		client->authenticate({"fixture", "AA==", "fixture"}, polymarket::Address::from_hex("1")));
-	REQUIRE_FALSE(client->api_keys());
-	REQUIRE_FALSE(client->delete_api_key());
-	REQUIRE_FALSE(client->order("fixture"));
-	REQUIRE_FALSE(client->orders({}));
-	REQUIRE_FALSE(client->cancel_order("fixture"));
-	REQUIRE_FALSE(client->cancel_orders({"fixture"}));
-	REQUIRE_FALSE(client->cancel_all_orders());
-	REQUIRE_FALSE(client->cancel_market_orders());
-	REQUIRE_FALSE(client->trades({}));
-	REQUIRE_FALSE(client->balance_allowance({}));
-	REQUIRE_FALSE(client->update_balance_allowance({}));
-	REQUIRE_FALSE(client->notifications());
-	REQUIRE_FALSE(client->delete_notifications({}));
-	REQUIRE_FALSE(client->is_order_scoring("fixture"));
-	REQUIRE_FALSE(client->are_orders_scoring({}));
-	REQUIRE_FALSE(client->closed_only_mode());
-	REQUIRE_FALSE(client->post_heartbeat());
-	REQUIRE_FALSE(client->builder_api_keys());
-	REQUIRE_FALSE(client->revoke_builder_api_key());
-	REQUIRE_FALSE(client->book({}));
-	REQUIRE_FALSE(client->price_history({}));
-	REQUIRE_FALSE(client->markets());
+	REQUIRE(client->api_keys().error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->delete_api_key().error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->order("ord-1").error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->orders({}).error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->cancel_order("ord-1").error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->cancel_orders({"ord-1"}).error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->cancel_all().error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->cancel_market_orders(polymarket::Bytes32{}).error().code() ==
+			polymarket::ErrorCode::AuthError);
+	REQUIRE(client->trades({}).error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->balance_allowance({}).error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->update_balance_allowance({}).error().code() ==
+			polymarket::ErrorCode::AuthError);
+	REQUIRE(client->notifications().error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->delete_notifications({"1"}).error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->is_order_scoring("ord-1").error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->are_orders_scoring({"ord-1"}).error().code() ==
+			polymarket::ErrorCode::AuthError);
+	REQUIRE(client->closed_only_mode().error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->post_heartbeat().error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->builder_api_keys().error().code() == polymarket::ErrorCode::AuthError);
+	REQUIRE(client->revoke_builder_api_key().error().code() == polymarket::ErrorCode::AuthError);
 	REQUIRE(server.count() == 0);
+}
+
+TEST_CASE("CLOB V2 REST endpoints serialize Glaze payloads and decode responses",
+		  "[http][clob][v2]") {
+	const auto tok = polymarket::uint256_t::from_uint64(42);
+	const auto key = polymarket::crypto::PrivateKey::from_hex(
+		"0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
+	REQUIRE(key);
+	const auto signer = key->address();
+	REQUIRE(signer);
+
+	SECTION("Public batch, book, history, markets, and version endpoints") {
+		{
+			LoopbackServer srv(http_response(200, R"({"version":2})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c);
+			const auto ver = c->server_version();
+			REQUIRE(ver);
+			REQUIRE(*ver == 2);
+		}
+		{
+			LoopbackServer srv(http_response(
+				200,
+				R"({"market":"0x1234","asset_id":"42","timestamp":"1700000000","hash":"abc","bids":[{"price":"0.45","size":"10"}],"asks":[{"price":"0.55","size":"20"}],"neg_risk":true})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			const auto b = c->order_book({.token_id = tok});
+			REQUIRE(b);
+			REQUIRE(b->bids.size() == 1);
+			REQUIRE(b->asks.size() == 1);
+			REQUIRE(b->neg_risk == true);
+		}
+		{
+			LoopbackServer srv(http_response(200, R"({"42":{"BUY":"0.48"}})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			const auto p = c->prices({{.token_id = tok, .side = polymarket::clob::Side::Buy}});
+			REQUIRE(p);
+			REQUIRE(p->size() == 1);
+			REQUIRE(p->front().price == polymarket::Decimal("0.48"));
+		}
+		{
+			LoopbackServer srv(http_response(200, R"({"42":"0.50"})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			const auto m = c->midpoints({{.token_id = tok}});
+			REQUIRE(m);
+			REQUIRE(m->front().mid == polymarket::Decimal("0.50"));
+			const auto s = c->spreads({{.token_id = tok}});
+			REQUIRE(s);
+			REQUIRE(s->front().spread == polymarket::Decimal("0.50"));
+		}
+		{
+			LoopbackServer srv(http_response(
+				200, R"({"history":[{"t":1700000000,"p":"0.45"},{"t":1700000060,"p":"0.47"}]})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			const auto h =
+				c->price_history({.token_id = tok, .interval = polymarket::clob::Interval::OneDay});
+			REQUIRE(h);
+			REQUIRE(h->history.size() == 2);
+		}
+		{
+			LoopbackServer srv(http_response(
+				200,
+				R"({"data":[{"condition_id":"0xaa","question":"Q?","market_slug":"q","active":true,"closed":false,"minimum_tick_size":0.01,"minimum_order_size":"5","tokens":[{"token_id":"42"}]}],"next_cursor":"LTE="})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			const auto mkts = c->markets();
+			REQUIRE(mkts);
+			REQUIRE(mkts->items.size() == 1);
+			REQUIRE_FALSE(mkts->has_more());
+		}
+	}
+
+	SECTION("V2 signed order post attaches builder headers and folds signature into order") {
+		LoopbackServer srv(http_response(
+			200, R"({"success":true,"orderID":"ord-v2-1","status":"live","tradeIDs":["t1"]})"));
+		auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+		REQUIRE(c);
+		REQUIRE(c->authenticate({"api-key", "AA==", "pass"}, *signer));
+		REQUIRE(c->set_builder_credentials({"b-key", "AA==", "b-pass"}));
+		c->set_tick_size(tok, polymarket::clob::TickSize::Hundredth);
+		c->set_neg_risk(tok, false);
+
+		auto b = c->limit_order_v2(tok);
+		REQUIRE(b);
+		b->side(polymarket::clob::Side::Buy)
+			.defer_exec(true)
+			.timestamp(1'700'000'000'000LL)
+			.salt(99);
+		b->price(polymarket::Decimal("0.50")).size(polymarket::Decimal("10"));
+		const auto signable = b->build_v2();
+		REQUIRE(signable);
+		const auto signed_v2 = c->sign_order_v2(*key, *signable);
+		REQUIRE(signed_v2);
+
+		const auto posted = c->post_order(*signed_v2);
+		REQUIRE(posted);
+		REQUIRE(posted->order_id == "ord-v2-1");
+		REQUIRE(posted->trade_ids.size() == 1);
+
+		const RecordedRequest sent = srv.last();
+		REQUIRE(sent.method == "POST");
+		REQUIRE(sent.target == "/order");
+		REQUIRE(sent.headers.at("poly_builder_api_key") == "b-key");
+		glz::generic_u64 body;
+		REQUIRE_FALSE(glz::read_json(body, sent.body));
+		const auto& order_obj = body.get_object().at("order").get_object();
+		REQUIRE(order_obj.at("side").get<std::string>() == "BUY");
+		REQUIRE(order_obj.at("signature").get<std::string>().starts_with("0x"));
+		REQUIRE(body.get_object().at("deferExec").get<bool>() == true);
+	}
+
+	SECTION("Authenticated cancel, orders, trades, balance, notifications, scoring, heartbeat, "
+			"builder") {
+		{
+			LoopbackServer srv(http_response(
+				200, R"({"canceled":["o1"],"not_canceled":{"o2":"already_matched"}})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto r1 = c->cancel_order("o1");
+			REQUIRE(r1);
+			REQUIRE(r1->canceled == std::vector<std::string>{"o1"});
+			REQUIRE(r1->not_canceled_reasons.at("o2") == "already_matched");
+			REQUIRE(c->cancel_orders({"o1"}));
+			REQUIRE(c->cancel_all());
+			REQUIRE(c->cancel_market_orders(polymarket::Bytes32{}, tok));
+		}
+		{
+			LoopbackServer srv(http_response(
+				200,
+				R"({"data":[{"id":"o1","owner":"k","asset_id":"42","market":"0x1","side":"BUY","price":"0.5","original_size":"10","size_matched":"2","order_type":"GTC","status":"LIVE","created_at":1700000000,"expiration":0}],"next_cursor":"next1"})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto list = c->orders({});
+			REQUIRE(list);
+			REQUIRE(list->items.size() == 1);
+			REQUIRE(list->items.front().remaining_size == polymarket::Decimal("8"));
+			REQUIRE(list->has_more());
+		}
+		{
+			LoopbackServer srv(http_response(
+				200,
+				R"({"data":[{"id":"t1","taker_order_id":"o1","market":"0x1","asset_id":"42","side":"SELL","price":"0.6","size":"5","maker_address":"0x2","status":"CONFIRMED","match_time":1700000000,"transaction_hash":"0xtx"}]})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto tr = c->trades({});
+			REQUIRE(tr);
+			REQUIRE(tr->items.size() == 1);
+			REQUIRE(tr->items.front().status == polymarket::clob::TradeStatus::Confirmed);
+		}
+		{
+			LoopbackServer srv(http_response(
+				200,
+				R"({"balance":"250.5","allowances":{"0xE111180000d2663C0091e4f400237545B87B996B":"1000.0"}})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto ba = c->balance_allowance({});
+			REQUIRE(ba);
+			REQUIRE(ba->balance == polymarket::Decimal("250.5"));
+			REQUIRE(ba->allowance == polymarket::Decimal("1000"));
+			REQUIRE(c->update_balance_allowance({}));
+		}
+		{
+			LoopbackServer srv(http_response(
+				200,
+				R"([{"id":"n1","type":"fill","message":"filled","created_at":1,"read":false}])"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto n = c->notifications();
+			REQUIRE(n);
+			REQUIRE(n->size() == 1);
+			REQUIRE(c->delete_notifications({"n1"}));
+		}
+		{
+			LoopbackServer srv(http_response(200, R"({"scoring":true})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto sc = c->is_order_scoring("o1");
+			REQUIRE(sc);
+			REQUIRE(sc->scoring);
+		}
+		{
+			LoopbackServer srv(http_response(200, R"({"o1":true,"o2":false})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto sc = c->are_orders_scoring({"o1", "o2"});
+			REQUIRE(sc);
+			REQUIRE(sc->size() == 2);
+			REQUIRE(sc->at(0).scoring);
+			REQUIRE_FALSE(sc->at(1).scoring);
+		}
+		{
+			LoopbackServer srv(http_response(200, R"({"closed_only":true})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto co = c->closed_only_mode();
+			REQUIRE(co);
+			REQUIRE(*co);
+		}
+		{
+			LoopbackServer srv(
+				http_response(200, R"({"heartbeat_id":"hb-1","timestamp":1700000000})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto hb = c->post_heartbeat("hb-1");
+			REQUIRE(hb);
+			REQUIRE(hb->heartbeat_id == "hb-1");
+		}
+		{
+			LoopbackServer srv(http_response(200, R"([{"key":"bk-1"}])"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto bk = c->builder_api_keys();
+			REQUIRE(bk);
+			REQUIRE(bk->front().api_key == "bk-1");
+			REQUIRE(c->revoke_builder_api_key());
+		}
+		{
+			LoopbackServer srv(http_response(200, R"({"apiKeys":["k1","k2"]})"));
+			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
+			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
+			const auto ks = c->api_keys();
+			REQUIRE(ks);
+			REQUIRE(ks->size() == 2);
+			REQUIRE(c->delete_api_key());
+		}
+	}
 }
 TEST_CASE("Legacy order writes use one attempt and require confirmation", "[http][clob]") {
 	LoopbackServer server(http_response(503, "busy"));

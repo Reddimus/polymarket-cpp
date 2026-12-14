@@ -4,9 +4,11 @@
 BUILD_DIR ?= build
 CMAKE_ARGS ?=
 CMAKE := cmake
-NPROC := $(shell nproc 2>/dev/null || echo 4)
+CLANG_FORMAT ?= clang-format
+DOXYGEN ?= doxygen
+NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
-.PHONY: all build test lint clean configure help format pre-commit install-hooks debug release consumers configure-debug
+.PHONY: all build test lint format pre-commit install-hooks clean configure configure-debug debug release consumers docs tidy bench fuzz help
 
 # Default target
 all: build
@@ -33,15 +35,13 @@ release: configure
 test: build
 	@cd $(BUILD_DIR) && ctest --output-on-failure
 
-SOURCES := $(shell find src include tests examples apps -type f \( -name '*.cpp' -o -name '*.hpp' \))
+SOURCES := $(shell find src include tests examples apps benchmarks 2>/dev/null -type f \( -name '*.cpp' -o -name '*.hpp' \))
 lint:
-	clang-format --dry-run --Werror $(SOURCES)
+	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES)
 format:
-	clang-format -i $(SOURCES)
+	$(CLANG_FORMAT) -i $(SOURCES)
 
-# pre-commit: auto-format, then lint. Run before every commit to avoid
-# the recurring "push -> CI clang-format fail -> follow-up fix PR" loop.
-# Idempotent — `format` re-running is a no-op.
+# pre-commit: auto-format, then lint.
 pre-commit: format lint
 
 # Install a non-mutating hook without replacing unrelated hooks.
@@ -56,11 +56,36 @@ install-hooks:
 	mkdir -p "$$(dirname "$$hook")" && printf '#!/bin/sh\nexec make lint\n' > "$$hook" && \
 	chmod +x "$$hook" && echo "Installed $$hook (runs make lint)"
 
+# Build Doxygen API reference (zero warnings enforced)
+docs:
+	@$(DOXYGEN) docs/Doxyfile
+
+# Run clang-tidy on library targets
+tidy:
+	@$(CMAKE) -S . -B build-tidy -DCMAKE_BUILD_TYPE=Debug -DPOLYMARKET_ENABLE_CLANG_TIDY=ON \
+		-DPOLYMARKET_BUILD_TESTS=OFF -DPOLYMARKET_BUILD_EXAMPLES=OFF -DPOLYMARKET_BUILD_APPS=OFF \
+		-DPOLYMARKET_ENABLE_LTO=OFF $(CMAKE_ARGS)
+	@$(CMAKE) --build build-tidy -j$(NPROC)
+
+# Build and dry-run Google Benchmark suite
+bench:
+	@$(CMAKE) -S . -B build-bench -DCMAKE_BUILD_TYPE=Release -DPOLYMARKET_BUILD_BENCHMARKS=ON \
+		-DPOLYMARKET_BUILD_TESTS=OFF -DPOLYMARKET_BUILD_EXAMPLES=OFF -DPOLYMARKET_BUILD_APPS=OFF \
+		$(CMAKE_ARGS)
+	@$(CMAKE) --build build-bench --target polymarket_benchmarks -j$(NPROC)
+	@./build-bench/benchmarks/polymarket_benchmarks --benchmark_dry_run=true
+
+# Build libFuzzer targets (requires LLVM Clang via CMAKE_ARGS="-DCMAKE_CXX_COMPILER=...")
+fuzz:
+	@$(CMAKE) -S . -B build-fuzz -DCMAKE_BUILD_TYPE=Debug -DPOLYMARKET_BUILD_FUZZERS=ON \
+		-DPOLYMARKET_BUILD_TESTS=OFF -DPOLYMARKET_BUILD_EXAMPLES=OFF -DPOLYMARKET_BUILD_APPS=OFF \
+		-DPOLYMARKET_ENABLE_LTO=OFF $(CMAKE_ARGS)
+	@$(CMAKE) --build build-fuzz -j$(NPROC)
 
 # Clean build artifacts
 clean:
-	@rm -rf $(BUILD_DIR) build-debug
-	@echo "Cleaned build directory"
+	@rm -rf $(BUILD_DIR) build-debug build-docs build-fuzz build-bench build-tidy build-asan build-tsan
+	@echo "Cleaned build directories"
 
 # Load .env and run example
 define run_example
@@ -92,6 +117,11 @@ help:
 	@echo "  make test           - Run tests"
 	@echo "  make lint           - Check code formatting"
 	@echo "  make format         - Format code in place"
+	@echo "  make docs           - Build Doxygen API reference (docs/Doxyfile)"
+	@echo "  make tidy           - Run clang-tidy on library targets"
+	@echo "  make bench          - Build and dry-run Google Benchmark suite"
+	@echo "  make fuzz           - Build libFuzzer targets (requires LLVM Clang)"
+	@echo "  make consumers      - Verify installed and FetchContent consumers"
 	@echo "  make clean          - Remove build artifacts"
 	@echo "  make help           - Show this help"
 	@echo ""

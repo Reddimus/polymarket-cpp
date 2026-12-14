@@ -6,9 +6,17 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
@@ -16,11 +24,118 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config clang-format \
+            build-essential cmake pkg-config clang-format-18 \
             libcurl4-openssl-dev libssl-dev libwebsockets-dev
 
       - name: Build
-        run: make build
+        run: make build CMAKE_ARGS="-DPOLYMARKET_WARNINGS_AS_ERRORS=ON"
+
+      - name: Test
+        run: make test
+
+      - name: Benchmark dry-run
+        run: make bench
+
+      - name: Consumer builds
+        run: make consumers
+
+      - name: Lint
+        run: make lint CLANG_FORMAT=clang-format-18
+
+  sanitizers:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: asan-ubsan
+            option: POLYMARKET_ENABLE_SANITIZERS
+          - check: thread-sanitizer
+            option: POLYMARKET_ENABLE_THREAD_SANITIZER
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libcurl4-openssl-dev libssl-dev libwebsockets-dev
+
+      - name: Lower ASLR entropy for ThreadSanitizer
+        if: matrix.check == 'thread-sanitizer'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Build Debug with sanitizer
+        run: make debug CMAKE_ARGS="-D${{ matrix.option }}=ON -DPOLYMARKET_ENABLE_LTO=OFF -DPOLYMARKET_BUILD_EXAMPLES=OFF"
+
+      - name: Test under sanitizer
+        env:
+          ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: ctest --test-dir build-debug --output-on-failure
+
+  clang-tidy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config clang-18 clang-tidy-18 \
+            libc++-18-dev libc++abi-18-dev \
+            libcurl4-openssl-dev libssl-dev libwebsockets-dev
+
+      - name: Compile libraries with clang-tidy-18
+        run: >-
+          make tidy CMAKE_ARGS="-DCMAKE_C_COMPILER=clang-18
+          -DCMAKE_CXX_COMPILER=clang++-18
+          -DCMAKE_CXX_FLAGS=-stdlib=libc++
+          -DPOLYMARKET_CLANG_TIDY_EXECUTABLE=/usr/bin/clang-tidy-18"
+
+  fuzz-corpus-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config clang-19 libclang-rt-19-dev \
+            libcurl4-openssl-dev libssl-dev libwebsockets-dev
+
+      - name: Build libFuzzer targets and replay corpus under ASan+UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          make fuzz CMAKE_ARGS="-DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 -DPOLYMARKET_WARNINGS_AS_ERRORS=ON"
+          ./build-fuzz/tests/fuzz/polymarket_fuzz_clob_json tests/fuzz/corpus/clob_json/*
+          ./build-fuzz/tests/fuzz/polymarket_fuzz_eip712_hex tests/fuzz/corpus/eip712_hex/*
+          ./build-fuzz/tests/fuzz/polymarket_fuzz_wide_math tests/fuzz/corpus/wide_math/*
+
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          brew install pkg-config curl openssl libwebsockets
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl)/lib/pkgconfig:$(brew --prefix libwebsockets)/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix openssl);$(brew --prefix curl);$(brew --prefix libwebsockets)" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: make build CMAKE_ARGS="-DPOLYMARKET_WARNINGS_AS_ERRORS=ON"
 
       - name: Test
         run: make test
@@ -28,39 +143,13 @@ jobs:
       - name: Consumer builds
         run: make consumers
 
-      - name: Lint
-        run: make lint
-
-  build-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install dependencies
-        # Lint runs only on Linux so we don't need clang-format from brew —
-        # brew tracks the latest LLVM, and clang-format formatting output
-        # changes between versions.
-        run: |
-          brew install pkg-config curl openssl libwebsockets
-          echo "PKG_CONFIG_PATH=$(brew --prefix openssl)/lib/pkgconfig:$(brew --prefix libwebsockets)/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
-          echo "CMAKE_PREFIX_PATH=$(brew --prefix openssl);$(brew --prefix curl);$(brew --prefix libwebsockets)" >> "$GITHUB_ENV"
-
-      - name: Build
-        run: make build
-
-      - name: Test
-        run: make test
-
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
       - name: Install dependencies (vcpkg)
-        # GitHub-hosted Windows runners ship vcpkg pre-installed at
-        # $env:VCPKG_INSTALLATION_ROOT. libsecp256k1 + Glaze
-        # are vendored via FetchContent in CMake, so vcpkg only needs
-        # to provide the system deps.
         shell: pwsh
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install `
@@ -82,6 +171,7 @@ jobs:
 
   markdown-lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - uses: DavidAnson/markdownlint-cli2-action@v23
