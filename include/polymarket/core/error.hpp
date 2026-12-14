@@ -93,7 +93,7 @@ public:
 		return result;
 	}
 
-	// Factory methods for common errors
+	///@{ Factory methods for common error categories
 	[[nodiscard]] static Error network(std::string msg) {
 		return Error(ErrorCode::NetworkError, std::move(msg));
 	}
@@ -141,10 +141,11 @@ public:
 	[[nodiscard]] static Error internal(std::string msg) {
 		return Error(ErrorCode::InternalError, std::move(msg));
 	}
+	///@}
 
 	/// Create error from HTTP status code
 	[[nodiscard]] static Error from_http_status(int status, std::string msg) {
-		ErrorCode code;
+		ErrorCode code = ErrorCode::None;
 		switch (status) {
 			case 400:
 				code = ErrorCode::BadRequestError;

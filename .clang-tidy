@@ -1,0 +1,80 @@
+# Runs on library targets when POLYMARKET_ENABLE_CLANG_TIDY=ON (CI clang-tidy job).
+# Exclusions:
+# - bugprone-easily-swappable-parameters: (method, path, body) and (key, secret, passphrase)
+#   APIs intentionally accept adjacent string_view parameters.
+# - performance-enum-size: narrowing public enums would alter ABI for minimal gain.
+# - optin.performance.Padding: public request/response structs are ordered for readability
+#   and aggregate initialization rather than struct packing.
+# - optin.core.EnumCastOutOfRange: flags bitmask checks inside fast_float bundled by Glaze.
+# - bugprone-signed-bitwise: standard uint8_t shift/mask idioms promote to int.
+# - bugprone-forward-declaration-namespace: Pimpl structs named Impl across namespaces.
+# - readability-braces-around-statements / modernize-return-braced-init-list: existing
+#   codebase style uses single-line guards and explicit Error/builder returns.
+# - readability-redundant-member-init: conflicts with Clang 23 missing-designated-field-initializers.
+# - modernize/readability/cppcoreguidelines: explicit clang-tidy 18 check list so newer
+#   clang-tidy versions stay predictable locally and in CI.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-forward-declaration-namespace,
+  -bugprone-signed-bitwise,
+  clang-analyzer-*,
+  -clang-analyzer-optin.core.EnumCastOutOfRange,
+  -clang-analyzer-optin.performance.Padding,
+  performance-*,
+  -performance-enum-size,
+  portability-*,
+  -portability-avoid-pragma-once,
+  modernize-avoid-bind,
+  modernize-concat-nested-namespaces,
+  modernize-deprecated-headers,
+  modernize-deprecated-ios-base-aliases,
+  modernize-loop-convert,
+  modernize-macro-to-enum,
+  modernize-make-shared,
+  modernize-make-unique,
+  modernize-pass-by-value,
+  modernize-raw-string-literal,
+  modernize-redundant-void-arg,
+  modernize-replace-auto-ptr,
+  modernize-replace-disallow-copy-and-assign-macro,
+  modernize-replace-random-shuffle,
+  modernize-shrink-to-fit,
+  modernize-type-traits,
+  modernize-unary-static-assert,
+  modernize-use-bool-literals,
+  modernize-use-constraints,
+  modernize-use-default-member-init,
+  modernize-use-emplace,
+  modernize-use-equals-default,
+  modernize-use-equals-delete,
+  modernize-use-noexcept,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-use-starts-ends-with,
+  modernize-use-std-numbers,
+  modernize-use-std-print,
+  modernize-use-transparent-functors,
+  modernize-use-uncaught-exceptions,
+  modernize-use-using,
+  readability-const-return-type,
+  readability-container-size-empty,
+  readability-else-after-return,
+  readability-inconsistent-declaration-parameter-name,
+  readability-make-member-function-const,
+  readability-misleading-indentation,
+  readability-redundant-control-flow,
+  readability-redundant-smartptr-get,
+  readability-redundant-string-init,
+  readability-simplify-boolean-expr,
+  misc-definitions-in-headers,
+  misc-unused-using-decls,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-missing-std-forward,
+  cppcoreguidelines-prefer-member-initializer,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-virtual-class-destructor
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/(include/polymarket|src)/'
+FormatStyle: file

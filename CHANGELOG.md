@@ -6,6 +6,63 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
+### Added
+
+- **CLOB V2 & Exchange V3 EIP-712 support:** Polygon (`137`) and Amoy (`80002`)
+  contract configs (`EXCHANGE_V2`, `NEG_RISK_EXCHANGE_V2`, `EXCHANGE_V3`,
+  `COLLATERAL_USDC_V2`), `SignatureType::Poly1271`, `OrderV2` struct/typeHash
+  hashing (with out-of-struct `expiration`), Solady EIP-1271 deposit-wallet
+  signing, and V2/V3 `OrderBuilder` options (`position_id`, `metadata`,
+  `builder_code`, `defer_exec`, `build_v2()`).
+- **Complete CLOB REST coverage:** Real HTTP + Glaze implementations for
+  `server_version`, `book`/`order_book`, `books`, batch `prices`/`midpoints`/`spreads`,
+  `price_history` (routed to Data API v2 on default host), `markets`,
+  `api_keys`, `delete_api_key`, V2/V3 `sign_order_v2`/`post_order`/`post_orders`
+  (with optional builder headers), `order`, `orders`, `cancel_order`,
+  `cancel_orders`, `cancel_all`/`cancel_all_orders`, `cancel_market_orders`,
+  `trades`, `balance_allowance`, `update_balance_allowance`, `notifications`,
+  `delete_notifications`, `is_order_scoring`, `are_orders_scoring`,
+  `closed_only_mode`, `post_heartbeat`, `builder_api_keys`, and
+  `revoke_builder_api_key`.
+- **Real Gamma API client:** Typed Glaze models (`Event`, `Market`, `Series`,
+  `Tag`, `Sport`, `SearchResults`) and full HTTP implementations for `events`,
+  `event_by_id`, `event_by_slug`, `markets`, `market_by_id`, `market_by_slug`,
+  `series`, `series_by_ticker`, `tags`, `sports`, and `search_typed`, while
+  retaining raw JSON string overloads.
+- **Real Data API v2 client:** Typed Glaze models and HTTP implementations for
+  `/v2/status` (`health`), `positions`, `closed_positions`, `activity`,
+  `trades`, `holders`, `value`, `open_interest`, `live_volume`, and
+  `leaderboard`, while retaining raw JSON compatibility overloads.
+- **Polymarket US typed models & CLI explorer:** Typed Glaze-decoded methods
+  (`get_health_typed`, `get_markets_typed`, `get_events_typed`,
+  `get_orderbook_typed`, `get_balance_typed`, `get_positions_typed`,
+  `get_orders_typed`, `get_order_by_id_typed`, `place_order_typed`) and
+  read-only public terminal flags (`--help`, `--public-health`,
+  `--public-markets`, `--public-book`, `--pretty`) on `polymarket-us-cli`.
+- **Fuzzing, PBT, and benchmarks (Closes `#30`):** Opt-in Clang `libFuzzer`
+  targets (`POLYMARKET_BUILD_FUZZERS=ON`), compact seed/malformed corpus under
+  `tests/fuzz/corpus/` replayed deterministically in CTest under ASan+UBSan,
+  deterministic SplitMix64 property-based tests for wide math and EIP-712
+  hashing, and an opt-in Google Benchmark v1.10.0 suite (`POLYMARKET_BUILD_BENCHMARKS=ON`).
+- **Documentation, visuals, CI & packaging:** Doxygen 1.18 configuration
+  (`docs/Doxyfile`) and GitHub Pages workflow, `ARCHITECTURE.md`, SVG
+  architecture and order-flow diagrams, VHS terminal demo GIF, `.clang-tidy`,
+  `.gitattributes`, `clang-tidy-18` / `TSan` / `clang++-19` fuzzer CI jobs,
+  vcpkg port/registry overlay (`vcpkg.json`, `ports/`, `versions/`), and
+  Homebrew formula (`Formula/polymarket-cpp.rb`).
+
+### Changed
+
+- Pinned FetchContent archives by URL and SHA-256: `glaze v9.1.0`,
+  `bitcoin-core/secp256k1 v0.8.0`, `Catch2 v3.16.1`, and `google/benchmark v1.10.0`.
+- Replaced manual CLOB JSON string concatenation (`ObjectBuilder`) with typed
+  Glaze reflection and shared parsers (`src/detail/clob_parsers.hpp`).
+- Enabled `-fno-sanitize-recover=all` under `POLYMARKET_ENABLE_SANITIZERS=ON`,
+  migrated `secp256k1.cpp` key derivation off deprecated OpenSSL `EC_KEY` APIs,
+  and enabled HTTP/2 TLS keep-alive reuse tracking in `polymarket::http::Client`.
+
 ## [0.5.0] - 2026-10-25
 
 ### Fixed
@@ -96,7 +153,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Fix query overload recursion and transitive HTTP linking.
 - Include legacy CLOB builders, crypto, and HTTP modules; Gamma/Data remained stubs.
 
-[Unreleased]: https://github.com/Reddimus/polymarket-cpp/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Reddimus/polymarket-cpp/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.5.0
 [0.4.3]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.4.3
 [0.4.2]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.4.2

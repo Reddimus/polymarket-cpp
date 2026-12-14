@@ -33,7 +33,7 @@ struct SubscriberConfig {
 	/// Override host for testing. Defaults to api.polymarket.us. Path is
 	/// fixed at /v1/ws/markets for this MVP.
 	std::string host = "api.polymarket.us";
-	int port = 443;
+	int port = 443;		 ///< Target TLS/TCP port
 	bool use_tls = true; ///< Disable only for a trusted local test server.
 	/// Reserved for source compatibility. The
 	/// subscriber no longer sends unsolicited application heartbeat frames
@@ -53,14 +53,19 @@ using OnMessage = std::function<void(std::string_view)>;
 /// service-side resubscribe-on-reconnect logic.
 using OnStateChange = std::function<void(bool connected)>;
 
+/// Polymarket US WebSocket market-data and trade subscriber
 class Subscriber {
 public:
+	/// Default constructor
 	Subscriber();
+	/// Destructor (disconnects active worker thread)
 	~Subscriber();
 
 	Subscriber(const Subscriber&) = delete;
 	Subscriber& operator=(const Subscriber&) = delete;
+	/// Move constructor
 	Subscriber(Subscriber&&) noexcept;
+	/// Move assignment operator
 	Subscriber& operator=(Subscriber&&) noexcept;
 
 	/// Validate credentials + remember config for the next connect().
@@ -75,6 +80,7 @@ public:
 	/// Close the connection. Idempotent.
 	void disconnect();
 
+	/// Whether the WebSocket handshake is active
 	[[nodiscard]] bool is_connected() const noexcept;
 
 	/// Send the SUBSCRIPTION_TYPE_MARKET_DATA subscribe message for the
@@ -89,7 +95,9 @@ public:
 	/// subscribe_market_data().
 	[[nodiscard]] Result<void> subscribe_trades(const std::vector<std::string>& market_slugs);
 
+	/// Register callback for incoming text messages
 	void on_message(OnMessage cb);
+	/// Register callback for connection state changes
 	void on_state_change(OnStateChange cb);
 
 	// Pimpl is exposed publicly because the C-style libwebsockets

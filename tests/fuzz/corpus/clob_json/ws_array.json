@@ -1,0 +1,1 @@
+[{"event_type":"tick_size_change","asset_id":"1","new_tick_size":"0.001","timestamp":1700000000},{"event_type":"last_trade_price","asset_id":"1","price":"0.51","timestamp":"1700000001"},{"event_type":"order","id":"o1"}]

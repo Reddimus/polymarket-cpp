@@ -110,6 +110,13 @@ TEST_CASE("polymarket-us-cli --version emits version and exits 0", "[us_cli][ver
 	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("polymarket-us-cli"));
 }
 
+TEST_CASE("polymarket-us-cli --help prints usage without credentials", "[us_cli][help]") {
+	CliRun r = run_cli("--help", "");
+	REQUIRE(r.exit_code == 0);
+	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("--public-markets"));
+	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("--credentials"));
+}
+
 TEST_CASE("polymarket-us-cli requires --credentials", "[us_cli][args]") {
 	CliRun r = run_cli("", R"({"command":"get_account"})");
 	REQUIRE(r.exit_code == 3);
@@ -209,4 +216,30 @@ TEST_CASE("polymarket-us-cli accepts line credentials with editor endings", "[us
 		REQUIRE(result.exit_code == 5);
 		REQUIRE_THAT(result.stdout_text, Catch::Matchers::ContainsSubstring("unknown command"));
 	}
+}
+
+TEST_CASE("polymarket-us-cli trims leading whitespace and classifies validation errors",
+		  "[us_cli][creds][validation]") {
+	// Leading whitespace + newlines around JSON credentials.
+	const auto path = make_synthetic_creds_file();
+	{
+		std::ifstream in(path);
+		std::ostringstream existing;
+		existing << in.rdbuf();
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		out << "  \n\t " << existing.str() << "\n";
+	}
+	CliRun padded = run_cli("--credentials " + path.string(), R"({"command":"unknown"})");
+	std::filesystem::remove(path);
+	REQUIRE(padded.exit_code == 5);
+	REQUIRE_THAT(padded.stdout_text, Catch::Matchers::ContainsSubstring("unknown command"));
+
+	// --public-book with empty slug or path traversal classifies as bad_request (exit 5).
+	CliRun empty_book = run_cli("--public-book \"\"", "");
+	REQUIRE(empty_book.exit_code == 5);
+	REQUIRE_THAT(empty_book.stdout_text, Catch::Matchers::ContainsSubstring("bad_request"));
+
+	CliRun traversal = run_cli("--public-book ..", "");
+	REQUIRE(traversal.exit_code == 5);
+	REQUIRE_THAT(traversal.stdout_text, Catch::Matchers::ContainsSubstring("bad_request"));
 }

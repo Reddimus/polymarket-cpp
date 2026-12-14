@@ -38,7 +38,14 @@ public:
 		static RetiredThreads value;
 		return value;
 	}
-	~RetiredThreads() { reap(true); }
+	~RetiredThreads() noexcept {
+		try {
+			reap(true);
+		} catch (...) {
+			// Best-effort process-exit cleanup; cannot propagate from destructor.
+			threads_.clear();
+		}
+	}
 	void adopt(std::thread thread, std::shared_future<void> finished) noexcept {
 		try {
 			const std::lock_guard lock(mutex_);
@@ -104,7 +111,7 @@ struct WsRuntime {
 	}
 	void release_context() {
 		lws_sul_cancel(&timer_.sul);
-		lws_context* previous;
+		lws_context* previous = nullptr;
 		{
 			const std::lock_guard lock(context_mutex_);
 			previous = std::exchange(context, nullptr);
@@ -153,7 +160,9 @@ struct WsRuntime {
 							if (!state->should_stop.load(std::memory_order_acquire))
 								tick(*state);
 						}
-					} catch (...) { /* Transport failures end this connection. */
+					} catch (...) {
+						// Transport failures end this connection.
+						state->connected.store(false, std::memory_order_release);
 					}
 					state->connected.store(false, std::memory_order_release);
 					state->release_context();

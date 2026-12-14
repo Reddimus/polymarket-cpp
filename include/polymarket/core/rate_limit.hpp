@@ -29,7 +29,9 @@ public:
 		std::optional<std::chrono::milliseconds> max_wait; ///< Max time to wait for acquire()
 	};
 
+	/// Construct a rate limiter with default configuration
 	RateLimiter() : RateLimiter(Config{}) {}
+	/// Construct a rate limiter with custom configuration
 	explicit RateLimiter(const Config& config);
 
 	/// Try to acquire a token, returns true if successful
@@ -68,6 +70,7 @@ private:
 /// RAII wrapper that acquires a rate limit token on construction.
 class ScopedRateLimit {
 public:
+	/// Acquire a token from the given rate limiter
 	explicit ScopedRateLimit(RateLimiter& limiter);
 
 	/// Check if acquisition was successful

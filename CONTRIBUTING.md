@@ -1,22 +1,83 @@
 # Contributing
 
-See [README.md](README.md) for dependencies and supported API scope.
+Thank you for contributing to **polymarket-cpp**. Read [README.md](README.md) and
+[ARCHITECTURE.md](ARCHITECTURE.md) for platform scope, module layering, and runtime invariants.
+
+## Development Workflow
 
 ```sh
-make build test lint consumers
-make format
+make build          # Release build
+make test           # Catch2 unit tests, corpus replay, SplitMix64 PBT, WS loopback, parse benchmark
+make format         # Format C++ sources in place (clang-format 18, tabs, 100 columns)
+make lint           # Verify formatting without modifying files
+make consumers      # Verify installed find_package, FetchContent, and README C++ examples
+make docs           # Build Doxygen 1.18 API reference (zero warnings enforced)
 ```
 
-Use C++23, tabs, and 100 columns as configured in .clang-format. Prefer
-explicit local types except structured bindings, lambdas, and iterators.
-Add behavioral regressions for fixes, especially numeric boundaries,
-network input, callback lifetimes, signing, and installed consumers.
-Default tests must use fixtures or loopback servers without credentials.
+Install the local pre-commit formatting hook with `make install-hooks`.
 
-Submit a focused PR describing the problem, behavior, and validation.
-Update CHANGELOG.md for user-visible changes. Linux, macOS, Windows, and
-Markdown CI must pass before merge. Prepare releases through a PR, then
-create a signed vX.Y.Z tag on verified main; release.yml publishes it.
+## Code Standards
 
-Report vulnerabilities through [SECURITY.md](SECURITY.md). Contributions
-are licensed under the repository's MIT license.
+- **Language & formatting:** C++23, tabs, 100-column limit (`.clang-format`). Prefer explicit local
+  types except structured bindings, lambdas, and iterators.
+- **No private dependency leaks:** Keep `Glaze`, `Catch2`, and `Google Benchmark` private to
+  implementation/test/benchmark targets; `make consumers` verifies none appear in the install prefix.
+- **Doxygen hygiene:** Document every new public header, type, member, and function concisely;
+  `docs/Doxyfile` sets `WARN_AS_ERROR = FAIL_ON_WARNINGS`.
+- **Safe default tests:** Default tests must remain offline using fixtures or loopback HTTP/WebSocket
+  servers without credentials and must never place live orders.
+
+## Sanitizers, Static Analysis & Benchmarks
+
+```sh
+# ASan + UBSan (halt on first error)
+make debug CMAKE_ARGS="-DPOLYMARKET_ENABLE_SANITIZERS=ON"
+ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --test-dir build-debug --output-on-failure
+
+# ThreadSanitizer
+make debug BUILD_DIR=build-tsan CMAKE_ARGS="-DPOLYMARKET_ENABLE_THREAD_SANITIZER=ON"
+ctest --test-dir build-tsan --output-on-failure
+
+# clang-tidy on library targets (.clang-tidy)
+make tidy CMAKE_ARGS="-DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_CXX_FLAGS=-stdlib=libc++"
+
+# Google Benchmark dry-run
+make bench
+```
+
+## Fuzzing & Property-Based Testing (Issue `#30`)
+
+We evaluated external frameworks (`Google FuzzTest` and `RapidCheck`) against an in-tree setup:
+
+- **`FuzzTest`** requires Abseil, RE2, and protobuf transitive builds, significantly increasing
+  clean build times and maintenance surface for a lean financial SDK.
+- **`RapidCheck`** has stalled upstream C++23 maintenance and adds another external dependency for
+  shrinking generators that are straightforward to express deterministically.
+- **Adopted approach:** Opt-in native Clang `libFuzzer` (`-DPOLYMARKET_BUILD_FUZZERS=ON`, default
+  `OFF`) sharing stateless parser/crypto/math entrypoints (`tests/fuzz/fuzz_targets.hpp`) with:
+  1. Compact binary/JSON/hex seed and malformed regression files committed under
+     `tests/fuzz/corpus/` (marked `-text` in `.gitattributes`) and replayed deterministically in
+     CTest across GCC, Clang, Apple Clang, and MSVC (`fuzz_corpus_replay_test.cpp`).
+  2. Deterministic fixed-seed `SplitMix64` property-based tests (`tests/unit/property_test.cpp`)
+     verifying wide-math rounding/overflow invariants, `Decimal`/`uint256_t` round-trips, canonical
+     EIP-712 hashing, domain separation, bit sensitivity, and `secp256k1` recovery.
+
+Run the libFuzzer targets locally with LLVM Clang:
+
+```sh
+make fuzz CMAKE_ARGS="-DCMAKE_CXX_COMPILER=clang++-19"
+mkdir -p build-fuzz/work/{clob_json,eip712_hex,wide_math}
+./build-fuzz/tests/fuzz/polymarket_fuzz_clob_json build-fuzz/work/clob_json tests/fuzz/corpus/clob_json -runs=3000
+./build-fuzz/tests/fuzz/polymarket_fuzz_eip712_hex build-fuzz/work/eip712_hex tests/fuzz/corpus/eip712_hex -runs=3000
+./build-fuzz/tests/fuzz/polymarket_fuzz_wide_math build-fuzz/work/wide_math tests/fuzz/corpus/wide_math -runs=3000
+```
+
+## Pull Requests & Releases
+
+Submit focused PRs explaining the problem, behavioral changes, and local verification results.
+Update [CHANGELOG.md](CHANGELOG.md) for user-visible changes. Linux, macOS, Windows, sanitizers,
+clang-tidy, libFuzzer corpus replay, docs, and Markdown lint checks must pass before merge.
+
+Report security issues via [SECURITY.md](SECURITY.md). Contributions are licensed under the MIT
+license in [LICENSE](LICENSE).

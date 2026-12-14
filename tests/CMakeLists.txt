@@ -4,9 +4,10 @@ include(FetchContent)
 set(CATCH_INSTALL_DOCS OFF CACHE BOOL "" FORCE)
 set(CATCH_INSTALL_EXTRAS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(Catch2
-    GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-    GIT_TAG v3.5.2
-    EXCLUDE_FROM_ALL)
+    URL      https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz
+    URL_HASH SHA256=d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d
+    EXCLUDE_FROM_ALL
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 block()
     set(BUILD_SHARED_LIBS OFF)
     FetchContent_MakeAvailable(Catch2)
@@ -27,7 +28,9 @@ add_executable(polymarket_tests
     unit/glaze_test.cpp
     unit/http_test.cpp
     unit/rate_retry_test.cpp
-    unit/unsupported_clients_test.cpp
+    unit/gamma_data_us_test.cpp
+    unit/fuzz_corpus_replay_test.cpp
+    unit/property_test.cpp
 )
 
 target_link_libraries(polymarket_tests PRIVATE
@@ -43,6 +46,8 @@ target_link_libraries(polymarket_tests PRIVATE
 )
 
 target_compile_features(polymarket_tests PRIVATE cxx_std_23)
+target_compile_definitions(polymarket_tests PRIVATE
+    POLYMARKET_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus")
 if(WIN32)
     target_compile_definitions(polymarket_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(polymarket_tests PRIVATE ws2_32)
@@ -73,7 +78,8 @@ target_link_libraries(polymarket_parse_benchmark PRIVATE
 )
 target_compile_features(polymarket_parse_benchmark PRIVATE cxx_std_23)
 add_test(NAME polymarket_parse_benchmark
-         COMMAND polymarket_parse_benchmark $<$<OR:$<CONFIG:Debug>,$<BOOL:${POLYMARKET_ENABLE_SANITIZERS}>>:--no-timing>)
+         COMMAND polymarket_parse_benchmark
+                 $<$<OR:$<CONFIG:Debug>,$<BOOL:${POLYMARKET_ENABLE_SANITIZERS}>,$<BOOL:${POLYMARKET_ENABLE_THREAD_SANITIZER}>,$<BOOL:${POLYMARKET_BUILD_FUZZERS}>>:--no-timing>)
 # Generous 30s wall-clock timeout. The benchmark itself completes in
 # ~0.1s; the timeout exists to fail-fast on a pathological regression
 # (e.g., quadratic parse) rather than hang CI for 6 hours.

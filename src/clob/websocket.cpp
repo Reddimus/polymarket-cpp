@@ -1,4 +1,5 @@
 #include "../detail/callback_slot.hpp"
+#include "../detail/clob_ws_parser.hpp"
 #include "../detail/json.hpp"
 #include "../detail/ws_runtime.hpp"
 /// @file websocket.cpp
@@ -88,134 +89,6 @@ ParsedUrl parse_url(std::string_view url) {
 	return result;
 }
 
-// Typed field access for selected market messages.
-
-const glz_node* find_field(const glz_node& node, const char* key) {
-	if (!node.is_object()) {
-		return nullptr;
-	}
-	const glz_node::object_t& obj = node.get_object();
-	glz_node::object_t::const_iterator it = obj.find(key);
-	if (it == obj.end()) {
-		return nullptr;
-	}
-	return &it->second;
-}
-
-std::string get_string(const glz_node& node, const char* key) {
-	const glz_node* v = find_field(node, key);
-	if (!v || !v->is_string()) {
-		return {};
-	}
-	return v->get<std::string>();
-}
-
-Decimal get_decimal(const glz_node& node, const char* key) {
-	const glz_node* v = find_field(node, key);
-	if (!v)
-		throw std::invalid_argument("Missing decimal field: " + std::string(key));
-	if (v->is_string()) {
-		return Decimal::from_string(v->get<std::string>());
-	}
-	if (v->is_number()) {
-		return Decimal::from_double(v->as_number());
-	}
-	throw std::invalid_argument("Invalid decimal field: " + std::string(key));
-}
-
-uint256_t get_uint256(const glz_node& node, const char* key) {
-	const glz_node* v = find_field(node, key);
-	if (!v || !v->is_string())
-		throw std::invalid_argument("Invalid token ID field: " + std::string(key));
-	return uint256_t::from_string(v->get<std::string>());
-}
-
-Timestamp get_timestamp(const glz_node& node, const char* key) {
-	const glz_node* v = find_field(node, key);
-	if (!v) {
-		return Timestamp{};
-	}
-	if (v->is_string()) {
-		Timestamp value = 0;
-		const std::string& text = v->get<std::string>();
-		const std::from_chars_result parsed =
-			std::from_chars(text.data(), text.data() + text.size(), value);
-		if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
-			return Timestamp{};
-		return value;
-	}
-	if (v->is_number()) {
-		Timestamp number = 0;
-		if (!detail::exact_integer(*v, number))
-			return Timestamp{};
-		return number;
-	}
-	return Timestamp{};
-}
-
-// Preserve events without a typed decoder as complete JSON.
-std::optional<WsMessage> parse_message(const glz_node& j) {
-	const std::string ev = get_string(j, "event_type");
-
-	if (ev == "book") {
-		BookSnapshot s;
-		s.asset_id = get_uint256(j, "asset_id");
-		s.timestamp = get_timestamp(j, "timestamp");
-		s.hash = get_string(j, "hash");
-		const glz_node* bids = find_field(j, "bids");
-		if (bids && bids->is_array()) {
-			for (const glz_node& b : bids->get_array()) {
-				s.bids.push_back({get_decimal(b, "price"), get_decimal(b, "size")});
-			}
-		}
-		const glz_node* asks = find_field(j, "asks");
-		if (asks && asks->is_array()) {
-			for (const glz_node& a : asks->get_array()) {
-				s.asks.push_back({get_decimal(a, "price"), get_decimal(a, "size")});
-			}
-		}
-		return s;
-	}
-	if (ev == "tick_size_change") {
-		TickSizeChange t;
-		t.asset_id = get_uint256(j, "asset_id");
-		t.timestamp = get_timestamp(j, "timestamp");
-		// ``new_tick_size`` arrives as a numeric string ("0.01", "0.001"
-		// etc). The SDK's TickSize is a closed enum; map by literal.
-		const std::string nts = get_string(j, "new_tick_size");
-		if (nts == "0.1") {
-			t.new_tick_size = TickSize::Tenth;
-		} else if (nts == "0.01") {
-			t.new_tick_size = TickSize::Hundredth;
-		} else if (nts == "0.001") {
-			t.new_tick_size = TickSize::Thousandth;
-		} else if (nts == "0.0001") {
-			t.new_tick_size = TickSize::TenThousandth;
-		} else {
-			throw std::invalid_argument("Unsupported WebSocket tick size: " + nts);
-		}
-		return t;
-	}
-	if (ev == "last_trade_price") {
-		LastTradePriceMessage m;
-		m.asset_id = get_uint256(j, "asset_id");
-		m.price = get_decimal(j, "price");
-		m.timestamp = get_timestamp(j, "timestamp");
-		return m;
-	}
-	if (ev == "order" || ev == "trade") {
-		std::string payload;
-		(void)glz::write_json(j, payload);
-		return UserEvent{ev, std::move(payload)};
-	}
-	if (!ev.empty()) {
-		std::string payload;
-		(void)glz::write_json(j, payload);
-		return MarketEvent{ev, std::move(payload)};
-	}
-	return std::nullopt;
-}
-
 } // namespace
 
 // ─── Impl ──────────────────────────────────────────────────────────
@@ -263,7 +136,7 @@ struct WebSocketClient::Impl : detail::WsRuntime {
 		wake();
 	}
 
-	void emit_error(int code, const std::string& msg) {
+	void emit_error(int code, const std::string& msg) const {
 		if (error_cb) {
 			error_cb(WsError{code, msg});
 		}
@@ -313,7 +186,7 @@ static int clob_ws_callback(struct lws* wsi, enum lws_callback_reasons reason, v
 
 				auto dispatch_one = [&](const glz_node& j) {
 					try {
-						const std::optional<WsMessage> msg = parse_message(j);
+						const std::optional<WsMessage> msg = detail::parse_clob_ws_message(j);
 						if (msg && impl->message_cb)
 							impl->message_cb(*msg);
 					} catch (const std::exception& error) {
@@ -428,9 +301,9 @@ VoidResult WebSocketClient::connect() {
 	const bool user_channel = state->url.path == "/ws/user";
 	if (!user_channel && state->url.path != "/ws/market")
 		return std::unexpected(Error::validation("Expected /ws/market or /ws/user endpoint"));
-	if (user_channel &&
-		(!state->credentials || state->credentials->api_key.empty() ||
-		 state->credentials->api_secret.empty() || state->credentials->passphrase.empty()))
+	const std::optional<Credentials>& creds = state->credentials;
+	if (user_channel && (!creds.has_value() || creds->api_key.empty() ||
+						 creds->api_secret.empty() || creds->passphrase.empty()))
 		return std::unexpected(Error::validation("User channel requires API credentials"));
 	state->stop();
 	if (state->worker_running.load(std::memory_order_acquire))
@@ -619,7 +492,8 @@ Result<SubscriptionId> WebSocketClient::subscribe_user(const std::vector<Bytes32
 	if (!is_connected()) {
 		return std::unexpected(Error::network("not connected"));
 	}
-	if (!impl_->credentials.has_value()) {
+	const std::optional<Credentials>& creds = impl_->credentials;
+	if (!creds.has_value()) {
 		return std::unexpected(Error::validation("subscribe_user requires Credentials"));
 	}
 	std::ostringstream o;
@@ -627,9 +501,9 @@ Result<SubscriptionId> WebSocketClient::subscribe_user(const std::vector<Bytes32
 		o << R"({"operation":"subscribe","markets":)" << bytes32_array_json(markets) << '}';
 	else {
 		glz_node auth;
-		auth["apiKey"] = impl_->credentials->api_key;
-		auth["secret"] = impl_->credentials->api_secret;
-		auth["passphrase"] = impl_->credentials->passphrase;
+		auth["apiKey"] = creds->api_key;
+		auth["secret"] = creds->api_secret;
+		auth["passphrase"] = creds->passphrase;
 		std::string encoded;
 		(void)glz::write_json(auth, encoded);
 		o << R"({"type":"user","auth":)" << encoded << R"(,"markets":)"
@@ -670,13 +544,14 @@ void WebSocketClient::on_state_change(WsStateCallback callback) {
 		impl_->state_cb = std::move(callback);
 }
 
+const WsConfig& empty_ws_config() noexcept {
+	static const WsConfig empty{.url = {}};
+	return empty;
+}
+
 const WsConfig& WebSocketClient::config() const noexcept {
-	// Moved-from accessors expose a stable default.
-	if (!impl_) {
-		static const WsConfig kEmpty{};
-		return kEmpty;
-	}
-	return impl_->config;
+	// Moved-from accessors expose a stable empty default.
+	return impl_ ? impl_->config : empty_ws_config();
 }
 
 std::size_t WebSocketClient::subscription_count() const noexcept {

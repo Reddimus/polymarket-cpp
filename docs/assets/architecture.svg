@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 470" role="img" aria-label="polymarket-cpp SDK architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accentUs" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentIntl" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+    <style>
+      .title { font: 700 20px system-ui, -apple-system, sans-serif; fill: #f8fafc; }
+      .subtitle { font: 500 12px system-ui, -apple-system, sans-serif; fill: #94a3b8; }
+      .heading { font: 700 14px system-ui, -apple-system, sans-serif; fill: #f8fafc; }
+      .label { font: 600 12px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #e2e8f0; }
+      .note { font: 400 11px system-ui, -apple-system, sans-serif; fill: #cbd5e1; }
+      .badge { font: 700 10px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #0f172a; }
+    </style>
+  </defs>
+
+  <rect width="920" height="470" rx="14" fill="url(#bg)"/>
+  <text x="32" y="40" class="title">polymarket-cpp v0.6.0 — Modular Architecture</text>
+  <text x="32" y="60" class="subtitle">Separate US and International platform modules sharing HTTP/2 keep-alive, WebSockets, crypto, and private Glaze 9.1.0</text>
+
+  <!-- Polymarket US Group -->
+  <rect x="32" y="84" width="276" height="176" rx="10" fill="#172554" stroke="#38bdf8" stroke-width="1.5"/>
+  <rect x="32" y="84" width="276" height="28" rx="10" fill="url(#accentUs)"/>
+  <text x="46" y="103" class="heading">Polymarket US (Regulated)</text>
+
+  <rect x="48" y="126" width="244" height="52" rx="7" fill="#0f172a" stroke="#60a5fa" stroke-width="1"/>
+  <text x="60" y="146" class="label">polymarket::us::Client</text>
+  <text x="60" y="164" class="note">Typed + raw REST (gateway + api, Ed25519)</text>
+
+  <rect x="48" y="190" width="244" height="54" rx="7" fill="#0f172a" stroke="#60a5fa" stroke-width="1"/>
+  <text x="60" y="210" class="label">us::ws::Subscriber &amp; CLI</text>
+  <text x="60" y="228" class="note">Market stream + polymarket-us-cli</text>
+
+  <!-- Polymarket International Group -->
+  <rect x="332" y="84" width="556" height="176" rx="10" fill="#2e1065" stroke="#c084fc" stroke-width="1.5"/>
+  <rect x="332" y="84" width="556" height="28" rx="10" fill="url(#accentIntl)"/>
+  <text x="346" y="103" class="heading">Polymarket International (Polygon 137 / Amoy 80002)</text>
+
+  <rect x="348" y="126" width="172" height="118" rx="7" fill="#0f172a" stroke="#a855f7" stroke-width="1"/>
+  <text x="360" y="148" class="label">polymarket::clob</text>
+  <text x="360" y="168" class="note">CLOB V2 &amp; Exchange V3</text>
+  <text x="360" y="185" class="note">OrderBuilder + Poly1271</text>
+  <text x="360" y="202" class="note">Full REST + WS streams</text>
+  <text x="360" y="219" class="note">L1 EIP-712 + L2 HMAC</text>
+
+  <rect x="532" y="126" width="164" height="118" rx="7" fill="#0f172a" stroke="#a855f7" stroke-width="1"/>
+  <text x="544" y="148" class="label">polymarket::gamma</text>
+  <text x="544" y="168" class="note">Events, Markets, Series</text>
+  <text x="544" y="185" class="note">Tags, Sports, Search</text>
+  <text x="544" y="202" class="note">Typed Glaze models</text>
+  <text x="544" y="219" class="note">+ raw JSON overloads</text>
+
+  <rect x="708" y="126" width="164" height="118" rx="7" fill="#0f172a" stroke="#a855f7" stroke-width="1"/>
+  <text x="720" y="148" class="label">polymarket::data</text>
+  <text x="720" y="168" class="note">Data API v2 (/v2/*)</text>
+  <text x="720" y="185" class="note">Positions, Activity</text>
+  <text x="720" y="202" class="note">Trades, Holders, OI</text>
+  <text x="720" y="219" class="note">Volume, Leaderboard</text>
+
+  <!-- Connecting arrows down to shared transport & crypto -->
+  <line x1="170" y1="260" x2="170" y2="296" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="434" y1="260" x2="434" y2="296" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="614" y1="260" x2="614" y2="296" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="790" y1="260" x2="790" y2="296" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Shared Transport & Crypto Layer -->
+  <rect x="32" y="302" width="276" height="68" rx="8" fill="#1e293b" stroke="#22d3ee" stroke-width="1.2"/>
+  <text x="46" y="324" class="label">polymarket_http</text>
+  <text x="46" y="344" class="note">libcurl HTTP/2 TLS keep-alive, bounded</text>
+  <text x="46" y="358" class="note">responses (64 MiB), retry + token bucket</text>
+
+  <rect x="324" y="302" width="276" height="68" rx="8" fill="#1e293b" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="338" y="324" class="label">polymarket_crypto</text>
+  <text x="338" y="344" class="note">libsecp256k1 0.8.0 ECDSA, EIP-712 V1/V2/V3</text>
+  <text x="338" y="358" class="note">Solady Poly1271, OpenSSL Ed25519 + HMAC</text>
+
+  <rect x="616" y="302" width="272" height="68" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.2"/>
+  <text x="630" y="324" class="label">src/detail (Private)</text>
+  <text x="630" y="344" class="note">Glaze 9.1.0 reflection &amp; parsers (unexported)</text>
+  <text x="630" y="358" class="note">libwebsockets runtime + checked wide math</text>
+
+  <!-- Foundation Layer -->
+  <rect x="32" y="388" width="856" height="58" rx="8" fill="#0b1120" stroke="#64748b" stroke-width="1.2"/>
+  <text x="48" y="412" class="label">polymarket_core  &#8594;  polymarket_hash</text>
+  <text x="48" y="432" class="note">std::expected&lt;T, Error&gt;  |  Checked 6-decimal Decimal  |  Full-width uint256_t  |  EIP-55 Address &amp; Keccak-256 (acyclic archive graph)</text>
+</svg>

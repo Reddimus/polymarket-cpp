@@ -1,0 +1,21 @@
+{
+  "name": "polymarket-cpp",
+  "version": "0.6.0",
+  "description": "C++23 SDK for Polymarket US, CLOB V2/V3, Gamma, and Data API v2",
+  "homepage": "https://github.com/Reddimus/polymarket-cpp",
+  "license": "MIT",
+  "supports": "(windows & !uwp & !mingw) | linux | osx",
+  "dependencies": [
+    "openssl",
+    "curl",
+    "libwebsockets",
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    }
+  ]
+}

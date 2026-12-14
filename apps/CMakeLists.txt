@@ -16,5 +16,7 @@ target_compile_features(polymarket_us_cli PRIVATE cxx_std_23)
 set_target_properties(polymarket_us_cli PROPERTIES
     OUTPUT_NAME "polymarket-us-cli")
 
-install(TARGETS polymarket_us_cli
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(NOT (POLYMARKET_BUILD_FUZZERS OR POLYMARKET_ENABLE_SANITIZERS OR POLYMARKET_ENABLE_THREAD_SANITIZER))
+    install(TARGETS polymarket_us_cli
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()

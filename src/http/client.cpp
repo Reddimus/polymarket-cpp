@@ -34,9 +34,11 @@ bool valid_header(std::string_view name, std::string_view value) {
 	if (name.empty() || invalid_text(value))
 		return false;
 	for (const unsigned char c : name) {
-		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			  std::string_view{"!#$%&'*+-.^_`|~"}.find(static_cast<char>(c)) !=
-				  std::string_view::npos))
+		const bool is_token = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+							  (c >= '0' && c <= '9') ||
+							  std::string_view{"!#$%&'*+-.^_`|~"}.find(static_cast<char>(c)) !=
+								  std::string_view::npos;
+		if (!is_token)
 			return false;
 	}
 	return true;
@@ -215,11 +217,18 @@ Result<Response> Client::execute(const Request& request) {
 	using HeaderList = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
 	HeaderList headers(nullptr, &curl_slist_free_all);
 	for (const auto& [name, value] : merged) {
-		const std::string text = name + (value.empty() ? ";" : ": " + value);
+		std::string text = name;
+		if (value.empty()) {
+			text += ';';
+		} else {
+			text += ": ";
+			text += value;
+		}
 		curl_slist* appended = curl_slist_append(headers.get(), text.c_str());
 		if (!appended)
 			return std::unexpected(Error::network("Could not allocate HTTP headers"));
-		(void)headers.release();
+		curl_slist* const prev = headers.release();
+		(void)prev;
 		headers.reset(appended);
 	}
 	CURL* curl = impl_->curl;
@@ -229,7 +238,7 @@ Result<Response> Client::execute(const Request& request) {
 		if (option_error == CURLE_OK)
 			option_error = curl_easy_setopt(curl, option, value);
 	};
-	Capture out{.limit = config_.max_response_bytes};
+	Capture out{.response = {}, .limit = config_.max_response_bytes};
 	set(CURLOPT_URL, request.url.c_str());
 	set(CURLOPT_PROTOCOLS_STR, "http,https");
 	set(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
@@ -240,10 +249,17 @@ Result<Response> Client::execute(const Request& request) {
 	set(CURLOPT_CONNECTTIMEOUT_MS, timeout(config_.connect_timeout));
 	set(CURLOPT_TCP_NODELAY, config_.tcp_nodelay ? 1L : 0L);
 	set(CURLOPT_TCP_KEEPALIVE, config_.tcp_keepalive ? 1L : 0L);
-	set(CURLOPT_TCP_KEEPIDLE,
-		static_cast<long>(
-			std::clamp(config_.keepalive_interval.count(), std::chrono::seconds::rep{1},
-					   static_cast<std::chrono::seconds::rep>(std::numeric_limits<long>::max()))));
+	const long keepalive_secs = static_cast<long>(
+		std::clamp(config_.keepalive_interval.count(), std::chrono::seconds::rep{1},
+				   static_cast<std::chrono::seconds::rep>(std::numeric_limits<long>::max())));
+	set(CURLOPT_TCP_KEEPIDLE, keepalive_secs);
+	set(CURLOPT_TCP_KEEPINTVL, keepalive_secs);
+	set(CURLOPT_FORBID_REUSE, 0L);
+#ifdef CURL_HTTP_VERSION_2TLS
+	const curl_version_info_data* version_info = curl_version_info(CURLVERSION_NOW);
+	if (version_info && (version_info->features & CURL_VERSION_HTTP2) != 0)
+		set(CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_2TLS));
+#endif
 	// Custom headers can contain credentials; do not forward them through redirects.
 	set(CURLOPT_FOLLOWLOCATION, config_.follow_redirects && merged.empty() ? 1L : 0L);
 	set(CURLOPT_MAXREDIRS, static_cast<long>(config_.max_redirects));
@@ -290,6 +306,11 @@ Result<Response> Client::execute(const Request& request) {
 	long status = 0;
 	if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK)
 		return std::unexpected(Error::network("Cannot read HTTP status"));
+	long new_connects = 1;
+	if (curl_easy_getinfo(curl, CURLINFO_NUM_CONNECTS, &new_connects) == CURLE_OK &&
+		new_connects == 0) {
+		++stats_.reused_connections;
+	}
 	out.response.status_code = static_cast<int>(status);
 	return std::move(out.response);
 }

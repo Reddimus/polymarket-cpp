@@ -22,9 +22,9 @@ namespace polymarket::crypto {
 
 /// Ethereum signature (65 bytes: r[32] + s[32] + v[1])
 struct Signature {
-	std::array<std::uint8_t, 32> r;
-	std::array<std::uint8_t, 32> s;
-	std::uint8_t v; // Recovery ID (27 or 28 for Ethereum)
+	std::array<std::uint8_t, 32> r; ///< ECDSA r coordinate
+	std::array<std::uint8_t, 32> s; ///< ECDSA s scalar
+	std::uint8_t v;					///< Recovery ID (27 or 28 for Ethereum)
 
 	/// Convert to hex string (130 chars + 0x prefix)
 	[[nodiscard]] std::string to_hex() const;
@@ -39,14 +39,16 @@ struct Signature {
 /// secp256k1 private key (32 bytes)
 class PrivateKey {
 public:
+	/// Destructor (zeroizes private key bytes)
 	~PrivateKey();
 
 	// Non-copyable (contains sensitive data)
 	PrivateKey(const PrivateKey&) = delete;
 	PrivateKey& operator=(const PrivateKey&) = delete;
 
-	// Moveable
+	/// Move constructor
 	PrivateKey(PrivateKey&& other) noexcept;
+	/// Move assignment operator
 	PrivateKey& operator=(PrivateKey&& other) noexcept;
 
 	/// Create from raw 32-byte key

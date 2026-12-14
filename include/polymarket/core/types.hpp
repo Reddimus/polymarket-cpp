@@ -20,8 +20,9 @@ namespace polymarket {
 /// 256-bit unsigned integer for token IDs and amounts
 /// Stored as big-endian byte array for easy hex conversion
 struct uint256_t {
-	std::array<std::uint8_t, 32> bytes{};
+	std::array<std::uint8_t, 32> bytes{}; ///< Big-endian 32-byte value
 
+	/// Default construct to zero
 	uint256_t() = default;
 
 	/// Construct from a decimal string
@@ -78,14 +79,17 @@ struct uint256_t {
 		return true;
 	}
 
+	///@{ Equality comparisons
 	bool operator==(const uint256_t& other) const = default;
 	bool operator!=(const uint256_t& other) const = default;
+	///@}
 };
 
 /// Ethereum address (20 bytes)
 struct Address {
-	std::array<std::uint8_t, 20> bytes{};
+	std::array<std::uint8_t, 20> bytes{}; ///< Raw 20-byte address
 
+	/// Default construct to zero address
 	Address() = default;
 
 	/// Construct from hex string (with or without 0x prefix)
@@ -117,8 +121,10 @@ struct Address {
 		return true;
 	}
 
+	///@{ Equality comparisons
 	bool operator==(const Address& other) const = default;
 	bool operator!=(const Address& other) const = default;
+	///@}
 
 	/// Zero address constant
 	static const Address ZERO;
@@ -126,8 +132,9 @@ struct Address {
 
 /// 32-byte hash (used for condition IDs, transaction hashes, etc.)
 struct Bytes32 {
-	std::array<std::uint8_t, 32> bytes{};
+	std::array<std::uint8_t, 32> bytes{}; ///< Raw 32-byte payload
 
+	/// Default construct to zero
 	Bytes32() = default;
 
 	/// Construct from hex string (with or without 0x prefix)
@@ -144,31 +151,35 @@ struct Bytes32 {
 		return oss.str();
 	}
 
+	///@{ Equality comparisons
 	bool operator==(const Bytes32& other) const = default;
 	bool operator!=(const Bytes32& other) const = default;
+	///@}
 };
 
 /// Fixed-point decimal with 6 decimal places (USDC precision)
 /// Stored as int64 with implicit 10^6 denominator
 class Decimal {
 public:
-	static constexpr int DECIMALS = 6;
-	static constexpr std::int64_t SCALE = 1'000'000;
+	static constexpr int DECIMALS = 6;				 ///< Fractional decimal places
+	static constexpr std::int64_t SCALE = 1'000'000; ///< Scaling factor (10^6)
 
+	/// Default construct to zero
 	Decimal() = default;
 
 	/// Construct from raw scaled value
 	explicit constexpr Decimal(std::int64_t raw) noexcept : value_(raw) {}
 
-	/// Parse signed decimal text; invalid/overflow input throws. Extra fractional digits truncate.
+	///@{ Parse signed decimal text; invalid/overflow throws and extra digits truncate.
 	explicit Decimal(std::string_view s) : Decimal(from_string(s)) {}
 	explicit Decimal(const char* s) : Decimal(std::string_view(s)) {}
+	///@}
 
 	/// Construct from double (will truncate to 6 decimal places)
-	static Decimal from_double(double d);
+	static Decimal from_double(double value);
 
 	/// Parse signed decimal text; invalid/overflow input throws. Extra fractional digits truncate.
-	static Decimal from_string(std::string_view s);
+	static Decimal from_string(std::string_view text);
 
 	/// Get raw scaled value
 	[[nodiscard]] constexpr std::int64_t raw() const noexcept { return value_; }
@@ -209,23 +220,26 @@ public:
 	/// Check if negative
 	[[nodiscard]] constexpr bool is_negative() const noexcept { return value_ < 0; }
 
-	// Checked arithmetic; overflow throws. Division by zero retains the legacy zero result.
+	///@{ Checked arithmetic; overflow throws. Division by zero returns zero.
 	Decimal operator+(const Decimal& other) const;
 	Decimal operator-(const Decimal& other) const;
 	Decimal operator*(const Decimal& other) const;
 	Decimal operator/(const Decimal& other) const;
+	///@}
 
-	// Comparison operators
+	///@{ Comparison operators
 	bool operator==(const Decimal& other) const = default;
 	auto operator<=>(const Decimal& other) const = default;
+	///@}
 
 	/// Convert to uint64 with specified decimal places
 	/// e.g., to_uint64_scaled(6) converts 1.5 to 1500000
 	[[nodiscard]] std::uint64_t to_uint64_scaled(int decimals) const;
 
-	// Constants
+	///@{ Common decimal constants
 	static const Decimal ZERO;
 	static const Decimal ONE;
+	///@}
 
 private:
 	std::int64_t value_{0};

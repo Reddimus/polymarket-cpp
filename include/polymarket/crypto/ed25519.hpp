@@ -23,14 +23,16 @@ using Ed25519Signature = std::array<std::uint8_t, 64>;
 /// Ed25519 private key
 class Ed25519PrivateKey {
 public:
+	/// Destructor
 	~Ed25519PrivateKey();
 
 	// Non-copyable
 	Ed25519PrivateKey(const Ed25519PrivateKey&) = delete;
 	Ed25519PrivateKey& operator=(const Ed25519PrivateKey&) = delete;
 
-	// Moveable
+	/// Move constructor
 	Ed25519PrivateKey(Ed25519PrivateKey&& other) noexcept;
+	/// Move assignment operator
 	Ed25519PrivateKey& operator=(Ed25519PrivateKey&& other) noexcept;
 
 	/// Create from raw 32-byte seed

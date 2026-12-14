@@ -22,11 +22,8 @@
 #include <algorithm>
 #include <cstring>
 #include <iomanip>
-#include <mutex>
-#include <openssl/bn.h>
-#include <openssl/ec.h>
-#include <openssl/evp.h>
-#include <openssl/obj_mac.h>
+#include <locale>
+#include <openssl/crypto.h>
 #include <secp256k1.h>
 #include <secp256k1_recovery.h>
 #include <sstream>
@@ -56,6 +53,7 @@ secp256k1_context* secp_ctx() {
 
 std::string Signature::to_hex() const {
 	std::ostringstream oss;
+	oss.imbue(std::locale::classic());
 	oss << "0x";
 	for (auto b : r) {
 		oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
@@ -133,16 +131,10 @@ std::array<std::uint8_t, 65> Signature::to_bytes() const {
 // =========================================================================
 
 struct PrivateKey::Impl {
-	EVP_PKEY* key{nullptr};
+	bool initialized{false};
 	std::array<std::uint8_t, 32> raw_key{};
 
-	~Impl() {
-		if (key) {
-			EVP_PKEY_free(key);
-		}
-		// Securely erase the raw key
-		std::fill(raw_key.begin(), raw_key.end(), std::uint8_t{0});
-	}
+	~Impl() { OPENSSL_cleanse(raw_key.data(), raw_key.size()); }
 };
 
 PrivateKey::PrivateKey() : impl_(std::make_unique<Impl>()) {}
@@ -153,66 +145,11 @@ PrivateKey::PrivateKey(PrivateKey&& other) noexcept = default;
 PrivateKey& PrivateKey::operator=(PrivateKey&& other) noexcept = default;
 
 Result<PrivateKey> PrivateKey::from_bytes(std::span<const std::uint8_t, 32> bytes) {
+	if (secp256k1_ec_seckey_verify(secp_ctx(), bytes.data()) != 1)
+		return std::unexpected(Error::validation("Invalid secp256k1 private key"));
 	PrivateKey key;
 	std::copy(bytes.begin(), bytes.end(), key.impl_->raw_key.begin());
-
-	// Create EC key from raw bytes using EVP interface
-	BIGNUM* priv_bn = BN_bin2bn(bytes.data(), 32, nullptr);
-	if (!priv_bn) {
-		return std::unexpected(Error::crypto("Failed to create BIGNUM from private key"));
-	}
-
-	// Create EVP_PKEY from the private key
-	EVP_PKEY* pkey = EVP_PKEY_new();
-	if (!pkey) {
-		BN_free(priv_bn);
-		return std::unexpected(Error::crypto("Failed to create EVP_PKEY"));
-	}
-
-	// Create EC_KEY and set the private key
-	EC_KEY* ec_key = EC_KEY_new_by_curve_name(NID_secp256k1);
-	if (!ec_key) {
-		EVP_PKEY_free(pkey);
-		BN_free(priv_bn);
-		return std::unexpected(Error::crypto("Failed to create EC_KEY for secp256k1"));
-	}
-
-	if (EC_KEY_set_private_key(ec_key, priv_bn) != 1) {
-		EC_KEY_free(ec_key);
-		EVP_PKEY_free(pkey);
-		BN_free(priv_bn);
-		return std::unexpected(Error::crypto("Failed to set private key"));
-	}
-
-	// Compute public key from private key
-	const EC_GROUP* group = EC_KEY_get0_group(ec_key);
-	EC_POINT* pub_point = EC_POINT_new(group);
-	if (!pub_point || EC_POINT_mul(group, pub_point, priv_bn, nullptr, nullptr, nullptr) != 1) {
-		EC_POINT_free(pub_point);
-		EC_KEY_free(ec_key);
-		EVP_PKEY_free(pkey);
-		BN_free(priv_bn);
-		return std::unexpected(Error::crypto("Failed to compute public key"));
-	}
-
-	if (EC_KEY_set_public_key(ec_key, pub_point) != 1) {
-		EC_POINT_free(pub_point);
-		EC_KEY_free(ec_key);
-		EVP_PKEY_free(pkey);
-		BN_free(priv_bn);
-		return std::unexpected(Error::crypto("Failed to set public key"));
-	}
-
-	EC_POINT_free(pub_point);
-	BN_free(priv_bn);
-
-	if (EVP_PKEY_assign_EC_KEY(pkey, ec_key) != 1) {
-		EC_KEY_free(ec_key);
-		EVP_PKEY_free(pkey);
-		return std::unexpected(Error::crypto("Failed to assign EC_KEY to EVP_PKEY"));
-	}
-
-	key.impl_->key = pkey;
+	key.impl_->initialized = true;
 	return key;
 }
 
@@ -240,35 +177,31 @@ Result<PrivateKey> PrivateKey::from_hex(std::string_view hex) {
 		int hi = nibble(hex[i * 2]);
 		int lo = nibble(hex[i * 2 + 1]);
 		if (hi < 0 || lo < 0) {
+			OPENSSL_cleanse(bytes.data(), bytes.size());
 			return std::unexpected(Error::validation("Invalid hex character"));
 		}
 		bytes[i] = static_cast<std::uint8_t>((hi << 4) | lo);
 	}
 
-	return from_bytes(bytes);
+	Result<PrivateKey> out = from_bytes(bytes);
+	OPENSSL_cleanse(bytes.data(), bytes.size());
+	return out;
 }
 
 Result<std::array<std::uint8_t, 65>> PrivateKey::public_key() const {
-	if (!impl_->key) {
+	if (!impl_ || !impl_->initialized)
 		return std::unexpected(Error::crypto("Private key not initialized"));
-	}
-
-	const EC_KEY* ec_key = EVP_PKEY_get0_EC_KEY(impl_->key);
-	if (!ec_key) {
-		return std::unexpected(Error::crypto("Failed to get EC_KEY"));
-	}
-
-	const EC_POINT* pub_point = EC_KEY_get0_public_key(ec_key);
-	const EC_GROUP* group = EC_KEY_get0_group(ec_key);
-
-	std::array<std::uint8_t, 65> pubkey;
-	size_t len = EC_POINT_point2oct(group, pub_point, POINT_CONVERSION_UNCOMPRESSED, pubkey.data(),
-									pubkey.size(), nullptr);
-	if (len != 65) {
+	secp256k1_pubkey pubkey;
+	if (secp256k1_ec_pubkey_create(secp_ctx(), &pubkey, impl_->raw_key.data()) != 1)
+		return std::unexpected(Error::crypto("Failed to derive secp256k1 public key"));
+	std::array<std::uint8_t, 65> serialized{};
+	std::size_t len = serialized.size();
+	if (secp256k1_ec_pubkey_serialize(secp_ctx(), serialized.data(), &len, &pubkey,
+									  SECP256K1_EC_UNCOMPRESSED) != 1 ||
+		len != 65) {
 		return std::unexpected(Error::crypto("Failed to serialize public key"));
 	}
-
-	return pubkey;
+	return serialized;
 }
 
 Result<Address> PrivateKey::address() const {
@@ -280,7 +213,7 @@ Result<Address> PrivateKey::address() const {
 }
 
 Result<Signature> PrivateKey::sign(const Keccak256Hash& message_hash) const {
-	if (!impl_->key) {
+	if (!impl_ || !impl_->initialized) {
 		return std::unexpected(Error::crypto("Private key not initialized"));
 	}
 
