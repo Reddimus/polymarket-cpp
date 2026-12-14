@@ -984,8 +984,11 @@ VoidResult Client::delete_api_key() {
 Result<LimitOrderBuilder> Client::limit_order(uint256_t token_id) {
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
-	if (!impl_->authenticated || !impl_->signer_addr)
+	const std::optional<Address>& signer = impl_->signer_addr;
+	if (!impl_->authenticated || !signer.has_value())
 		return std::unexpected(Error::auth("Not authenticated"));
+	const Address signer_addr = *signer;
+	const Address funder_addr = impl_->funder_addr.value_or(signer_addr);
 
 	const Result<TickSizeResponse> ts = tick_size(token_id);
 	if (!ts)
@@ -997,16 +1000,18 @@ Result<LimitOrderBuilder> Client::limit_order(uint256_t token_id) {
 	if (!fr)
 		return std::unexpected(fr.error());
 
-	return LimitOrderBuilder(*impl_->signer_addr, impl_->funder_addr.value_or(*impl_->signer_addr),
-							 impl_->signature_type, ts->minimum_tick_size, fr->base_fee,
-							 nr->neg_risk);
+	return LimitOrderBuilder(signer_addr, funder_addr, impl_->signature_type, ts->minimum_tick_size,
+							 fr->base_fee, nr->neg_risk);
 }
 
 Result<MarketOrderBuilder> Client::market_order(uint256_t token_id) {
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
-	if (!impl_->authenticated || !impl_->signer_addr)
+	const std::optional<Address>& signer = impl_->signer_addr;
+	if (!impl_->authenticated || !signer.has_value())
 		return std::unexpected(Error::auth("Not authenticated"));
+	const Address signer_addr = *signer;
+	const Address funder_addr = impl_->funder_addr.value_or(signer_addr);
 
 	const Result<TickSizeResponse> ts = tick_size(token_id);
 	if (!ts)
@@ -1018,16 +1023,18 @@ Result<MarketOrderBuilder> Client::market_order(uint256_t token_id) {
 	if (!fr)
 		return std::unexpected(fr.error());
 
-	return MarketOrderBuilder(*impl_->signer_addr, impl_->funder_addr.value_or(*impl_->signer_addr),
-							  impl_->signature_type, ts->minimum_tick_size, fr->base_fee,
-							  nr->neg_risk);
+	return MarketOrderBuilder(signer_addr, funder_addr, impl_->signature_type,
+							  ts->minimum_tick_size, fr->base_fee, nr->neg_risk);
 }
 
 Result<LimitOrderBuilder> Client::limit_order_v2(uint256_t asset_id, bool is_position) {
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
-	if (!impl_->authenticated || !impl_->signer_addr)
+	const std::optional<Address>& signer = impl_->signer_addr;
+	if (!impl_->authenticated || !signer.has_value())
 		return std::unexpected(Error::auth("Not authenticated"));
+	const Address signer_addr = *signer;
+	const Address funder_addr = impl_->funder_addr.value_or(signer_addr);
 
 	const Result<TickSizeResponse> ts = tick_size(asset_id);
 	if (!ts)
@@ -1040,8 +1047,8 @@ Result<LimitOrderBuilder> Client::limit_order_v2(uint256_t asset_id, bool is_pos
 		nr = nr_res->neg_risk;
 	}
 
-	LimitOrderBuilder builder(*impl_->signer_addr, impl_->funder_addr.value_or(*impl_->signer_addr),
-							  impl_->signature_type, ts->minimum_tick_size, 0, nr);
+	LimitOrderBuilder builder(signer_addr, funder_addr, impl_->signature_type,
+							  ts->minimum_tick_size, 0, nr);
 	if (is_position)
 		builder.position_id(asset_id);
 	else
@@ -1052,8 +1059,11 @@ Result<LimitOrderBuilder> Client::limit_order_v2(uint256_t asset_id, bool is_pos
 Result<MarketOrderBuilder> Client::market_order_v2(uint256_t asset_id, bool is_position) {
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
-	if (!impl_->authenticated || !impl_->signer_addr)
+	const std::optional<Address>& signer = impl_->signer_addr;
+	if (!impl_->authenticated || !signer.has_value())
 		return std::unexpected(Error::auth("Not authenticated"));
+	const Address signer_addr = *signer;
+	const Address funder_addr = impl_->funder_addr.value_or(signer_addr);
 
 	const Result<TickSizeResponse> ts = tick_size(asset_id);
 	if (!ts)
@@ -1066,9 +1076,8 @@ Result<MarketOrderBuilder> Client::market_order_v2(uint256_t asset_id, bool is_p
 		nr = nr_res->neg_risk;
 	}
 
-	MarketOrderBuilder builder(*impl_->signer_addr,
-							   impl_->funder_addr.value_or(*impl_->signer_addr),
-							   impl_->signature_type, ts->minimum_tick_size, 0, nr);
+	MarketOrderBuilder builder(signer_addr, funder_addr, impl_->signature_type,
+							   ts->minimum_tick_size, 0, nr);
 	if (is_position)
 		builder.position_id(asset_id);
 	else
@@ -1087,10 +1096,12 @@ Result<SignedOrder> Client::sign_order(const crypto::PrivateKey& key, const Sign
 	if (!sig)
 		return std::unexpected(sig.error());
 
+	const std::optional<ApiKeyCredentials>& api_creds = impl_->api_creds;
+	const std::string owner = api_creds.has_value() ? api_creds->api_key : std::string{};
 	return SignedOrder{.order = order.order,
 					   .signature = *sig,
 					   .order_type = order.order_type,
-					   .owner = impl_->api_creds ? impl_->api_creds->api_key : "",
+					   .owner = owner,
 					   .post_only = order.post_only};
 }
 
@@ -1125,11 +1136,13 @@ Result<SignedOrderV2> Client::sign_order_v2(const crypto::PrivateKey& key,
 		signature_hex = sig->to_hex();
 	}
 
+	const std::optional<ApiKeyCredentials>& api_creds = impl_->api_creds;
+	const std::string owner = api_creds.has_value() ? api_creds->api_key : std::string{};
 	return SignedOrderV2{.order = order.order,
 						 .signature = std::move(signature_hex),
 						 .protocol_version = order.protocol_version,
 						 .order_type = order.order_type,
-						 .owner = impl_->api_creds ? impl_->api_creds->api_key : "",
+						 .owner = owner,
 						 .post_only = order.post_only,
 						 .defer_exec = order.defer_exec};
 }
@@ -1467,9 +1480,10 @@ Result<OrderScoringResponse> Client::is_order_scoring(std::string_view order_id)
 		http::Method::GET, impl_->config.base_url + "/order-scoring" + query.build(), {}, true);
 	if (!resp)
 		return std::unexpected(resp.error());
-	if (!resp->scoring)
+	const std::optional<bool>& scoring = (*resp).scoring;
+	if (!scoring.has_value())
 		return std::unexpected(Error::parse("Missing scoring boolean field"));
-	return OrderScoringResponse{.order_id = std::string(order_id), .scoring = *resp->scoring};
+	return OrderScoringResponse{.order_id = std::string(order_id), .scoring = *scoring};
 }
 
 Result<std::vector<OrderScoringResponse>>
@@ -1505,9 +1519,10 @@ Result<bool> Client::closed_only_mode() {
 		http::Method::GET, impl_->config.base_url + "/auth/ban-status/closed-only", {}, true);
 	if (!resp)
 		return std::unexpected(resp.error());
-	if (!resp->closed_only)
+	const std::optional<bool>& closed_only = (*resp).closed_only;
+	if (!closed_only.has_value())
 		return std::unexpected(Error::parse("Missing closed_only field"));
-	return *resp->closed_only;
+	return *closed_only;
 }
 
 // =========================================================================
@@ -1525,10 +1540,10 @@ Result<HeartbeatResponse> Client::post_heartbeat(std::optional<std::string> hear
 		http::Method::POST, impl_->config.base_url + "/v1/heartbeats", *body, true);
 	if (!resp)
 		return std::unexpected(resp.error());
-	if (!resp->heartbeat_id || resp->heartbeat_id->empty())
+	const std::optional<std::string>& hb_id = (*resp).heartbeat_id;
+	if (!hb_id.has_value() || hb_id->empty())
 		return std::unexpected(Error::parse("Missing heartbeat_id in response"));
-	return HeartbeatResponse{.heartbeat_id = *resp->heartbeat_id,
-							 .timestamp = resp->timestamp.value_or(0)};
+	return HeartbeatResponse{.heartbeat_id = *hb_id, .timestamp = (*resp).timestamp.value_or(0)};
 }
 
 Result<std::vector<BuilderKeyCredentials>> Client::builder_api_keys() {

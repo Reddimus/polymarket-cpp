@@ -682,12 +682,50 @@ Order parse_us_order_node(const glz::generic_u64& node) {
 	o.intent = detail::str_or_empty(node, "intent");
 	o.type = detail::str_or_empty(node, "type");
 	o.status = detail::str_or_empty(node, "status");
+	if (o.status.empty())
+		o.status = detail::str_or_empty(node, "state");
 	o.tif = detail::str_or_empty(node, "tif");
 	o.quantity = stringify_scalar(node, "quantity");
 	o.filled_quantity = stringify_scalar(node, "filledQuantity");
+	if (o.filled_quantity.empty())
+		o.filled_quantity = stringify_scalar(node, "cumQuantity");
 	o.price = parse_money_node(node, "price");
 	o.created_at = detail::str_or_empty(node, "createdAt");
+	if (o.created_at.empty())
+		o.created_at = detail::str_or_empty(node, "createTime");
 	return o;
+}
+
+Position parse_us_position_node(const glz::generic_u64& item, std::string_view fallback_slug = {}) {
+	Position p;
+	p.market_slug = detail::str_or_empty(item, "marketSlug");
+	if (p.market_slug.empty())
+		p.market_slug = std::string(fallback_slug);
+	p.side = detail::str_or_empty(item, "side");
+	if (p.side.empty()) {
+		if (const glz::generic_u64* meta = detail::find_field(item, "marketMetadata");
+			meta && meta->is_object()) {
+			p.side = detail::str_or_empty(*meta, "outcome");
+		}
+	}
+	if (p.side.empty()) {
+		const std::string pos_id = detail::str_or_empty(item, "positionId");
+		if (pos_id.find(":LONG:") != std::string::npos)
+			p.side = "LONG";
+		else if (pos_id.find(":SHORT:") != std::string::npos)
+			p.side = "SHORT";
+	}
+	p.quantity = stringify_scalar(item, "netPosition");
+	if (p.quantity.empty())
+		p.quantity = stringify_scalar(item, "quantity");
+	p.avg_price = parse_money_node(item, "avgPrice").value;
+	if (p.avg_price.empty())
+		p.avg_price = parse_money_node(item, "avgPx").value;
+	p.current_price = parse_money_node(item, "currentPrice").value;
+	if (p.current_price.empty())
+		p.current_price = parse_money_node(item, "cashValue").value;
+	p.unrealized_pnl = parse_money_node(item, "unrealizedPnl").value;
+	return p;
 }
 
 const glz::generic_u64* find_array_field(const glz::generic_u64& root,
@@ -797,7 +835,9 @@ Result<OrderBook> Client::get_orderbook_typed(std::string_view market_id) {
 	if (book.market_slug.empty())
 		book.market_slug = std::string(market_id);
 	book.bids = parse_us_levels(body, "bids");
-	book.asks = parse_us_levels(body, "asks");
+	book.asks = parse_us_levels(body, "offers");
+	if (book.asks.empty())
+		book.asks = parse_us_levels(body, "asks");
 	return book;
 }
 
@@ -853,37 +893,19 @@ Result<std::vector<Position>> Client::get_positions_typed() {
 
 	std::vector<Position> out;
 	if (const glz::generic_u64* arr = find_array_field(*root, {"positions", "data"})) {
+		out.reserve(arr->get_array().size());
 		for (const glz::generic_u64& item : arr->get_array()) {
-			if (!item.is_object())
-				continue;
-			Position p;
-			p.market_slug = detail::str_or_empty(item, "marketSlug");
-			p.side = detail::str_or_empty(item, "side");
-			p.quantity = stringify_scalar(item, "netPosition");
-			if (p.quantity.empty())
-				p.quantity = stringify_scalar(item, "quantity");
-			p.avg_price = parse_money_node(item, "avgPrice").value;
-			p.current_price = parse_money_node(item, "currentPrice").value;
-			p.unrealized_pnl = parse_money_node(item, "unrealizedPnl").value;
-			out.push_back(std::move(p));
+			if (item.is_object())
+				out.push_back(parse_us_position_node(item));
 		}
 		return out;
 	}
 	if (const glz::generic_u64* map_pos = detail::find_field(*root, "positions");
 		map_pos && map_pos->is_object()) {
+		out.reserve(map_pos->get_object().size());
 		for (const auto& [slug, item] : map_pos->get_object()) {
-			if (!item.is_object())
-				continue;
-			Position p;
-			p.market_slug = slug;
-			p.side = detail::str_or_empty(item, "side");
-			p.quantity = stringify_scalar(item, "netPosition");
-			if (p.quantity.empty())
-				p.quantity = stringify_scalar(item, "quantity");
-			p.avg_price = parse_money_node(item, "avgPrice").value;
-			p.current_price = parse_money_node(item, "currentPrice").value;
-			p.unrealized_pnl = parse_money_node(item, "unrealizedPnl").value;
-			out.push_back(std::move(p));
+			if (item.is_object())
+				out.push_back(parse_us_position_node(item, slug));
 		}
 		return out;
 	}
@@ -938,6 +960,8 @@ Result<PlaceOrderResponse> Client::place_order_typed(const OrderRequest& request
 	if (out.order_id.empty())
 		out.order_id = stringify_scalar(obj, "orderId");
 	out.status = detail::str_or_empty(obj, "status");
+	if (out.status.empty())
+		out.status = detail::str_or_empty(obj, "state");
 	out.market_slug = detail::str_or_empty(obj, "marketSlug");
 	out.raw_json = *raw;
 	return out;

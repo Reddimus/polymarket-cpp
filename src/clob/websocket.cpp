@@ -301,9 +301,9 @@ VoidResult WebSocketClient::connect() {
 	const bool user_channel = state->url.path == "/ws/user";
 	if (!user_channel && state->url.path != "/ws/market")
 		return std::unexpected(Error::validation("Expected /ws/market or /ws/user endpoint"));
-	if (user_channel &&
-		(!state->credentials || state->credentials->api_key.empty() ||
-		 state->credentials->api_secret.empty() || state->credentials->passphrase.empty()))
+	const std::optional<Credentials>& creds = state->credentials;
+	if (user_channel && (!creds.has_value() || creds->api_key.empty() ||
+						 creds->api_secret.empty() || creds->passphrase.empty()))
 		return std::unexpected(Error::validation("User channel requires API credentials"));
 	state->stop();
 	if (state->worker_running.load(std::memory_order_acquire))
@@ -492,7 +492,8 @@ Result<SubscriptionId> WebSocketClient::subscribe_user(const std::vector<Bytes32
 	if (!is_connected()) {
 		return std::unexpected(Error::network("not connected"));
 	}
-	if (!impl_->credentials.has_value()) {
+	const std::optional<Credentials>& creds = impl_->credentials;
+	if (!creds.has_value()) {
 		return std::unexpected(Error::validation("subscribe_user requires Credentials"));
 	}
 	std::ostringstream o;
@@ -500,9 +501,9 @@ Result<SubscriptionId> WebSocketClient::subscribe_user(const std::vector<Bytes32
 		o << R"({"operation":"subscribe","markets":)" << bytes32_array_json(markets) << '}';
 	else {
 		glz_node auth;
-		auth["apiKey"] = impl_->credentials->api_key;
-		auth["secret"] = impl_->credentials->api_secret;
-		auth["passphrase"] = impl_->credentials->passphrase;
+		auth["apiKey"] = creds->api_key;
+		auth["secret"] = creds->api_secret;
+		auth["passphrase"] = creds->passphrase;
 		std::string encoded;
 		(void)glz::write_json(auth, encoded);
 		o << R"({"type":"user","auth":)" << encoded << R"(,"markets":)"

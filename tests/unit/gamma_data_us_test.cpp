@@ -468,3 +468,80 @@ TEST_CASE("Polymarket US client decodes typed markets, events, orderbook, accoun
 	REQUIRE(one);
 	REQUIRE(one->status == "OPEN");
 }
+
+TEST_CASE("Polymarket US client decodes live gateway offers, position maps, and state fields",
+		  "[http][us][typed][live-schema]") {
+	RouterServer server([](const std::string& method,
+						   const std::string& target) -> std::pair<int, std::string> {
+		if (target.starts_with("/v1/markets/slug-live/book")) {
+			return {
+				200,
+				R"({"marketData":{"marketSlug":"slug-live","bids":[{"px":{"value":"0.97","currency":"USD"},"qty":"12"}],"offers":[{"px":{"value":"0.99","currency":"USD"},"qty":"8"}]}})"};
+		}
+		if (target == "/v1/portfolio/positions") {
+			return {
+				200,
+				R"({"positions":{"slug-live":{"netPosition":"1","avgPx":{"value":"0.9900","currency":"USD"},"cashValue":{"value":"0.9900","currency":"USD"},"unrealizedPnl":{"value":"0.0000","currency":"USD"},"marketMetadata":{"outcome":"AleVol"}},"slug-id-only":{"positionId":"acct:SHORT:slug-id-only","netPosition":"2","avgPx":{"value":"0.4000","currency":"USD"},"cashValue":{"value":"0.8000","currency":"USD"}}}})"};
+		}
+		if (method == "POST" && target == "/v1/orders") {
+			return {
+				200,
+				R"({"order":{"orderId":"EAJ260P016TC","state":"ORDER_STATE_FILLED","marketSlug":"slug-live"}})"};
+		}
+		if (target == "/v1/order/EAJ260P016TC") {
+			return {
+				200,
+				R"({"order":{"id":"EAJ260P016TC","marketSlug":"slug-live","state":"ORDER_STATE_FILLED","quantity":"1","cumQuantity":"1","price":{"value":"0.9900","currency":"USD"},"createTime":"2026-12-14T08:00:00Z"}})"};
+		}
+		return {404, R"({"error":"not found"})"};
+	});
+
+	polymarket::us::Client client(server.origin(), server.origin());
+	REQUIRE(client.set_credentials(fixture_us_creds()));
+
+	const auto book = client.get_orderbook_typed("slug-live");
+	REQUIRE(book);
+	REQUIRE(book->bids.size() == 1);
+	REQUIRE(book->asks.size() == 1);
+	REQUIRE(book->asks.front().price.value == "0.99");
+	REQUIRE(book->asks.front().quantity == "8");
+
+	const auto pos = client.get_positions_typed();
+	REQUIRE(pos);
+	REQUIRE(pos->size() == 2);
+	const polymarket::us::Position* first = nullptr;
+	const polymarket::us::Position* second = nullptr;
+	for (const polymarket::us::Position& entry : *pos) {
+		if (entry.market_slug == "slug-live")
+			first = &entry;
+		else if (entry.market_slug == "slug-id-only")
+			second = &entry;
+	}
+	REQUIRE(first != nullptr);
+	REQUIRE(first->side == "AleVol");
+	REQUIRE(first->avg_price == "0.9900");
+	REQUIRE(first->current_price == "0.9900");
+	REQUIRE(first->unrealized_pnl == "0.0000");
+
+	REQUIRE(second != nullptr);
+	REQUIRE(second->side == "SHORT");
+	REQUIRE(second->avg_price == "0.4000");
+	REQUIRE(second->current_price == "0.8000");
+
+	polymarket::us::OrderRequest req;
+	req.market_id = "slug-live";
+	req.side = "buy";
+	req.type = "limit";
+	req.price = polymarket::Decimal("0.99");
+	req.size = polymarket::Decimal("1");
+	const auto placed = client.place_order_typed(req);
+	REQUIRE(placed);
+	REQUIRE(placed->order_id == "EAJ260P016TC");
+	REQUIRE(placed->status == "ORDER_STATE_FILLED");
+
+	const auto one = client.get_order_by_id_typed("EAJ260P016TC");
+	REQUIRE(one);
+	REQUIRE(one->status == "ORDER_STATE_FILLED");
+	REQUIRE(one->filled_quantity == "1");
+	REQUIRE(one->created_at == "2026-12-14T08:00:00Z");
+}
