@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 
 #include "polymarket/crypto/hmac.hpp"
@@ -55,8 +56,8 @@ Result<Ed25519PrivateKey> Ed25519PrivateKey::from_hex(std::string_view hex) {
 		return std::unexpected(Error::validation("Ed25519 seed must be 32 bytes (64 hex chars)"));
 	}
 
-	std::array<std::uint8_t, 32> seed;
-	for (size_t i = 0; i < 32; ++i) {
+	std::array<std::uint8_t, 32> seed{};
+	for (std::size_t i = 0; i < 32; ++i) {
 		auto nibble = [](char c) -> int {
 			if (c >= '0' && c <= '9')
 				return c - '0';
@@ -66,24 +67,27 @@ Result<Ed25519PrivateKey> Ed25519PrivateKey::from_hex(std::string_view hex) {
 				return c - 'A' + 10;
 			return -1;
 		};
-		int hi = nibble(hex[i * 2]);
-		int lo = nibble(hex[i * 2 + 1]);
+		const int hi = nibble(hex[i * 2]);
+		const int lo = nibble(hex[i * 2 + 1]);
 		if (hi < 0 || lo < 0) {
+			OPENSSL_cleanse(seed.data(), seed.size());
 			return std::unexpected(Error::validation("Invalid hex character"));
 		}
 		seed[i] = static_cast<std::uint8_t>((hi << 4) | lo);
 	}
 
-	return from_seed(seed);
+	Result<Ed25519PrivateKey> out = from_seed(seed);
+	OPENSSL_cleanse(seed.data(), seed.size());
+	return out;
 }
 
 Result<std::array<std::uint8_t, 32>> Ed25519PrivateKey::public_key() const {
-	if (!impl_->key) {
+	if (!impl_ || !impl_->key) {
 		return std::unexpected(Error::crypto("Ed25519 key not initialized"));
 	}
 
-	std::array<std::uint8_t, 32> pubkey;
-	size_t len = 32;
+	std::array<std::uint8_t, 32> pubkey{};
+	std::size_t len = 32;
 
 	if (EVP_PKEY_get_raw_public_key(impl_->key, pubkey.data(), &len) != 1 || len != 32) {
 		return std::unexpected(Error::crypto("Failed to get Ed25519 public key"));
@@ -93,7 +97,7 @@ Result<std::array<std::uint8_t, 32>> Ed25519PrivateKey::public_key() const {
 }
 
 Result<Ed25519Signature> Ed25519PrivateKey::sign(std::span<const std::uint8_t> message) const {
-	if (!impl_->key) {
+	if (!impl_ || !impl_->key) {
 		return std::unexpected(Error::crypto("Ed25519 key not initialized"));
 	}
 
@@ -165,36 +169,45 @@ Result<std::pair<std::string, std::string>> generate_us_auth_headers(std::string
 																	 std::string_view method,
 																	 std::string_view path) {
 	(void)key_id;
-	// Get current timestamp
-	auto now = std::chrono::system_clock::now();
-	auto timestamp =
-		std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+	// Polymarket US requires Unix milliseconds in X-PM-Timestamp.
+	const auto now = std::chrono::system_clock::now();
+	const std::int64_t timestamp =
+		std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
 	std::string ts_str = std::to_string(timestamp);
 
 	// Decode the base64 secret key
-	auto secret_bytes = base64_decode(secret_key);
+	Result<std::vector<std::uint8_t>> secret_bytes = base64_decode(secret_key);
 	if (!secret_bytes) {
 		return std::unexpected(secret_bytes.error());
 	}
 
-	// Create Ed25519 key from the decoded secret
+	// Create Ed25519 key from the first 32 bytes (seed)
 	if (secret_bytes->size() < 32) {
+		OPENSSL_cleanse(secret_bytes->data(), secret_bytes->size());
 		return std::unexpected(Error::validation("Secret key too short"));
 	}
 
-	std::array<std::uint8_t, 32> seed;
+	std::array<std::uint8_t, 32> seed{};
 	std::copy_n(secret_bytes->begin(), 32, seed.begin());
+	OPENSSL_cleanse(secret_bytes->data(), secret_bytes->size());
 
-	auto ed_key = Ed25519PrivateKey::from_seed(seed);
+	const Result<Ed25519PrivateKey> ed_key = Ed25519PrivateKey::from_seed(seed);
+	OPENSSL_cleanse(seed.data(), seed.size());
 	if (!ed_key) {
 		return std::unexpected(ed_key.error());
 	}
 
-	// Build message to sign: timestamp + method + path
-	std::string message = ts_str + std::string(method) + std::string(path);
+	// Build canonical message: timestamp + method + path (excluding query string)
+	const std::size_t qpos = path.find('?');
+	const std::string_view base_path = qpos == std::string_view::npos ? path : path.substr(0, qpos);
+	std::string message;
+	message.reserve(ts_str.size() + method.size() + base_path.size());
+	message += ts_str;
+	message += method;
+	message += base_path;
 
 	// Sign the message
-	auto sig = ed_key->sign(message);
+	const Result<Ed25519Signature> sig = ed_key->sign(message);
 	if (!sig) {
 		return std::unexpected(sig.error());
 	}
@@ -202,7 +215,7 @@ Result<std::pair<std::string, std::string>> generate_us_auth_headers(std::string
 	// Base64 encode the signature
 	std::string sig_b64 = base64_encode(*sig);
 
-	return std::make_pair(ts_str, sig_b64);
+	return std::make_pair(std::move(ts_str), std::move(sig_b64));
 }
 
 } // namespace polymarket::crypto

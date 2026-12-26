@@ -122,7 +122,7 @@ struct ClientConfig {
 	std::optional<std::string> proxy_url{};			///< Optional proxy URL
 	std::optional<std::string> proxy_username{};	///< Optional proxy username
 	std::optional<std::string> proxy_password{};	///< Optional proxy password
-	std::string user_agent{"polymarket-cpp/0.6.0"}; ///< HTTP User-Agent header value
+	std::string user_agent{"polymarket-cpp/0.6.1"}; ///< HTTP User-Agent header value
 	/// Decompressed body limit; zero disables it.
 	std::size_t max_response_bytes{std::size_t{64} * 1024 * 1024};
 };

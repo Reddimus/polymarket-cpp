@@ -33,7 +33,11 @@
 #define pclose _pclose
 #define WEXITSTATUS(x) (x)
 #else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 #endif
 
@@ -243,3 +247,66 @@ TEST_CASE("polymarket-us-cli trims leading whitespace and classifies validation 
 	REQUIRE(traversal.exit_code == 5);
 	REQUIRE_THAT(traversal.stdout_text, Catch::Matchers::ContainsSubstring("bad_request"));
 }
+
+TEST_CASE("polymarket-us-cli does not echo credential secrets on JSON parse error",
+		  "[us_cli][creds][security][regression]") {
+	const std::string sentinel = "SENTINEL_SECRET_KEY_VALUE_DO_NOT_LEAK_98765";
+	const std::filesystem::path path = std::filesystem::temp_directory_path() /
+									   ("us_cli_test_bad_creds_" + std::to_string(::getpid()));
+	{
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		out << R"({"key_id":"k","secret_key":")" << sentinel << R"(", broken})";
+	}
+	const std::string cmd = std::string(kCliPath) + " --credentials " + path.string() + " 2>&1";
+	FILE* pipe = ::popen(cmd.c_str(), "r");
+	REQUIRE(pipe != nullptr);
+	std::ostringstream combined;
+	std::array<char, 4096> buf{};
+	while (std::fgets(buf.data(), buf.size(), pipe) != nullptr)
+		combined << buf.data();
+	const int rc = ::pclose(pipe);
+	std::filesystem::remove(path);
+	const int exit_code = (rc == -1) ? -1 : WEXITSTATUS(rc);
+	const std::string output = combined.str();
+	REQUIRE(exit_code == 2);
+	REQUIRE_THAT(output, Catch::Matchers::ContainsSubstring("\"code\":\"auth\""));
+	REQUIRE(output.find(sentinel) == std::string::npos);
+}
+
+#ifndef _WIN32
+TEST_CASE("polymarket-us-cli classifies HTTP 429 rate limit as transport (exit 4)",
+		  "[us_cli][regression]") {
+	const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+	REQUIRE(listener >= 0);
+	sockaddr_in addr{};
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	addr.sin_port = 0;
+	REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+	REQUIRE(::listen(listener, 2) == 0);
+	socklen_t len = sizeof(addr);
+	::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len);
+	const std::uint16_t port = ntohs(addr.sin_port);
+
+	std::thread server([listener] {
+		const int conn = ::accept(listener, nullptr, nullptr);
+		if (conn >= 0) {
+			std::array<char, 1024> req{};
+			(void)::recv(conn, req.data(), req.size(), 0);
+			const std::string body = R"({"error":"rate limit exceeded for these credentials"})";
+			const std::string reply =
+				"HTTP/1.1 429 Too Many Requests\r\nContent-Length: " + std::to_string(body.size()) +
+				"\r\nConnection: close\r\n\r\n" + body;
+			(void)::send(conn, reply.data(), reply.size(), 0);
+			::close(conn);
+		}
+		::close(listener);
+	});
+
+	const CliRun r = run_cli(
+		"--public-markets 1 --public-base-url http://127.0.0.1:" + std::to_string(port), "");
+	server.join();
+	REQUIRE(r.exit_code == 4);
+	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("\"code\":\"transport\""));
+}
+#endif

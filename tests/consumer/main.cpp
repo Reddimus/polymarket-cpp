@@ -10,7 +10,7 @@
 #include <string_view>
 
 int main(int argc, char**) {
-	if (std::string_view(polymarket::version()) != "0.6.0")
+	if (std::string_view(polymarket::version()) != "0.6.1")
 		return 1;
 	const std::string maximum =
 		"115792089237316195423570985008687907853269984665640564039457584007913129639935";

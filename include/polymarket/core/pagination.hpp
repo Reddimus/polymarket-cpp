@@ -105,6 +105,25 @@ private:
 	bool has_more_{true};
 };
 
+namespace detail {
+[[nodiscard]] inline std::string percent_encode_query_value(std::string_view input) {
+	constexpr char kHex[] = "0123456789ABCDEF";
+	std::string encoded;
+	encoded.reserve(input.size());
+	for (const unsigned char c : input) {
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~') {
+			encoded.push_back(static_cast<char>(c));
+		} else {
+			encoded.push_back('%');
+			encoded.push_back(kHex[c >> 4]);
+			encoded.push_back(kHex[c & 0x0fU]);
+		}
+	}
+	return encoded;
+}
+} // namespace detail
+
 /// Build query string with pagination parameters
 [[nodiscard]] inline std::string build_paginated_query(std::string_view base_path,
 													   const PaginationParams& params) {
@@ -119,7 +138,7 @@ private:
 
 	if (params.cursor && !params.cursor->empty()) {
 		query += has_params ? "&" : "?";
-		query += "next_cursor=" + params.cursor->value;
+		query += "next_cursor=" + detail::percent_encode_query_value(params.cursor->value);
 	}
 
 	return query;

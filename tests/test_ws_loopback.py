@@ -99,6 +99,7 @@ try:
     assert any(item.get("operation") == "subscribe" and item.get("markets") for item in server.subscriptions), server.subscriptions
     assert any(item.get("operation") == "unsubscribe" and item.get("markets") for item in server.subscriptions), server.subscriptions
     assert all(not any(name.lower().startswith("poly_") for name in headers) for path, headers in server.requests if path == "/ws/user")
+    assert all("sec-websocket-protocol" not in {name.lower() for name in headers} for _, headers in server.requests), server.requests
     assert any(item.get("subscribe", {}).get("marketSlugs") == ['quoted"\\\nslug'] for item in server.subscriptions), server.subscriptions
 finally:
     server.shutdown()

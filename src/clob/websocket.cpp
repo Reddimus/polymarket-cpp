@@ -15,6 +15,7 @@
 #include <iostream>
 #include <libwebsockets.h>
 #include <mutex>
+#include <openssl/crypto.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -127,6 +128,17 @@ struct WebSocketClient::Impl : detail::WsRuntime {
 	detail::CallbackSlot<void(bool)> state_cb;
 
 	bool initial_subscription{false};
+
+	~Impl() {
+		if (credentials) {
+			if (!credentials->api_secret.empty()) {
+				OPENSSL_cleanse(credentials->api_secret.data(), credentials->api_secret.size());
+			}
+			if (!credentials->passphrase.empty()) {
+				OPENSSL_cleanse(credentials->passphrase.data(), credentials->passphrase.size());
+			}
+		}
+	}
 
 	void enqueue(std::string frame) {
 		{
@@ -345,7 +357,8 @@ VoidResult WebSocketClient::connect() {
 	ci.path = state->url.path.c_str();
 	ci.host = state->url.host.c_str();
 	ci.origin = state->url.host.c_str();
-	ci.protocol = kProtocols[0].name;
+	ci.protocol = nullptr;
+	ci.local_protocol_name = kProtocols[0].name;
 	ci.ssl_connection = state->url.ssl ? LCCSCF_USE_SSL : 0;
 
 	state->wsi = lws_client_connect_via_info(&ci);
@@ -388,8 +401,10 @@ VoidResult WebSocketClient::connect() {
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
-	if (!state->connected.load(std::memory_order_acquire))
+	if (!state->connected.load(std::memory_order_acquire)) {
+		state->stop();
 		return std::unexpected(Error::network("WebSocket closed during handshake"));
+	}
 	return {};
 }
 

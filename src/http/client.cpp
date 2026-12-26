@@ -264,8 +264,10 @@ Result<Response> Client::execute(const Request& request) {
 	set(CURLOPT_FOLLOWLOCATION, config_.follow_redirects && merged.empty() ? 1L : 0L);
 	set(CURLOPT_MAXREDIRS, static_cast<long>(config_.max_redirects));
 	if (config_.proxy_url) {
-		if (invalid_text(*config_.proxy_url))
-			return std::unexpected(Error::validation("Invalid proxy URL"));
+		if (invalid_text(*config_.proxy_url) ||
+			(config_.proxy_username && invalid_text(*config_.proxy_username)) ||
+			(config_.proxy_password && invalid_text(*config_.proxy_password)))
+			return std::unexpected(Error::validation("Invalid proxy configuration"));
 		set(CURLOPT_PROXY, config_.proxy_url->c_str());
 		if (config_.proxy_username)
 			set(CURLOPT_PROXYUSERNAME, config_.proxy_username->c_str());
@@ -282,7 +284,8 @@ Result<Response> Client::execute(const Request& request) {
 		set(CURLOPT_POST, 1L);
 	else if (request.method != Method::GET || !request.body.empty())
 		set(CURLOPT_CUSTOMREQUEST, method_to_string(request.method).data());
-	if (request.method != Method::GET || !request.body.empty()) {
+	if (request.method == Method::POST || request.method == Method::PUT ||
+		request.method == Method::PATCH || !request.body.empty()) {
 		set(CURLOPT_POSTFIELDS, request.body.data());
 		set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
 	}
@@ -334,6 +337,13 @@ Result<Response> Client::del(std::string_view url) {
 	return execute(request);
 }
 void Client::set_default_header(std::string_view name, std::string_view value) {
+	const std::string target = lower(std::string(name));
+	for (auto it = default_headers_.begin(); it != default_headers_.end();) {
+		if (lower(it->first) == target)
+			it = default_headers_.erase(it);
+		else
+			++it;
+	}
 	default_headers_[std::string(name)] = value;
 }
 } // namespace polymarket::http

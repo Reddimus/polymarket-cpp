@@ -163,7 +163,7 @@ int main() {
 include(FetchContent)
 FetchContent_Declare(polymarket_cpp
     GIT_REPOSITORY https://github.com/Reddimus/polymarket-cpp.git
-    GIT_TAG v0.6.0)
+    GIT_TAG v0.6.1)
 FetchContent_MakeAvailable(polymarket_cpp)
 target_link_libraries(your_target PRIVATE polymarket::polymarket)
 ```
@@ -171,7 +171,7 @@ target_link_libraries(your_target PRIVATE polymarket::polymarket)
 ### Installed Package (`find_package`)
 
 ```cmake
-find_package(polymarket 0.6.0 CONFIG REQUIRED)
+find_package(polymarket 0.6.1 CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE polymarket::polymarket)
 ```
 

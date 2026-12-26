@@ -26,7 +26,7 @@
   </defs>
 
   <rect width="920" height="470" rx="14" fill="url(#bg)"/>
-  <text x="32" y="40" class="title">polymarket-cpp v0.6.0 — Modular Architecture</text>
+  <text x="32" y="40" class="title">polymarket-cpp v0.6.1 — Modular Architecture</text>
   <text x="32" y="60" class="subtitle">Separate US and International platform modules sharing HTTP/2 keep-alive, WebSockets, crypto, and private Glaze 9.1.0</text>
 
   <!-- Polymarket US Group -->

@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "polymarket/core/pagination.hpp"
 #include "polymarket/core/types.hpp"
 
 using namespace polymarket;
@@ -210,4 +211,12 @@ TEST_CASE("Decimal bounds, sign and checked arithmetic", "[types][regression]") 
 	REQUIRE_THROWS_AS(Decimal("1").to_uint64_scaled(std::numeric_limits<int>::max()),
 					  std::out_of_range);
 	REQUIRE_THROWS_AS(maximum.to_uint64_scaled(7), std::overflow_error);
+}
+
+TEST_CASE("build_paginated_query percent-encodes cursors", "[types][pagination][regression]") {
+	PaginationParams params;
+	params.limit = 50;
+	params.cursor = Cursor::from("a+b/c=d&inject=1#frag");
+	REQUIRE(build_paginated_query("/markets", params) ==
+			"/markets?limit=50&next_cursor=a%2Bb%2Fc%3Dd%26inject%3D1%23frag");
 }

@@ -6,6 +6,41 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-26
+
+### Fixed
+
+- **CLOB L2 HMAC authentication:** Decode both URL-safe (`-_`) and standard
+  (`+/`) base64 API secrets in `crypto::generate_l2_signature()`,
+  `clob::Client::authenticate()`, and `clob::Client::set_builder_credentials()`,
+  and emit padded URL-safe base64 (`=`) signatures matching Polymarket's CLOB
+  L2 contract. Tighten base64 length/padding validation and guard `hmac_sha256`
+  against oversized keys.
+- **Ed25519 safety & US auth helper:** Guard moved-from `Ed25519PrivateKey`
+  instances against null dereference in `public_key()` and `sign()`, switch
+  `crypto::generate_us_auth_headers()` from Unix seconds to Unix milliseconds
+  (excluding query strings from the signed path), and zeroize temporary seed,
+  decoded secret, and stored credential buffers with `OPENSSL_cleanse` across
+  crypto, CLOB, US, WebSocket, and CLI modules.
+- **US HTTP error classification & CLI safety:** Map non-2xx Polymarket US
+  HTTP responses via `Error::from_http_status()` so status codes and
+  `ErrorCode` categories (including `AuthError`, `NotFoundError`,
+  `RateLimitError`, and `ServerError`) are preserved, prioritize typed
+  `ErrorCode` over textual matching in `polymarket-us-cli` so HTTP 429 rate
+  limits classify as retryable `"transport"` errors (exit 4), and avoid echoing
+  credential file contents on JSON parse failures.
+- **OrderBuilder & CLOB builder contracts:** Enforce tick-size alignment on
+  limit and market prices, honor `post_only(true)` rejection on market orders,
+  require positive expirations for V2/V3 `GTD` orders, and pre-populate
+  `token_id` in `clob::Client::limit_order()` and `market_order()`.
+- **HTTP, pagination, and WebSocket hygiene:** Percent-encode cursors in
+  `build_paginated_query()`, deduplicate `http::Client::set_default_header()`
+  case-insensitively, validate proxy username/password strings, avoid sending
+  form-encoded body headers on bodyless `DELETE` requests, bind local
+  libwebsockets protocol handlers via `local_protocol_name` without advertising
+  spurious `Sec-WebSocket-Protocol` headers, and join WebSocket workers when
+  handshakes close early.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added
@@ -153,7 +188,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Fix query overload recursion and transitive HTTP linking.
 - Include legacy CLOB builders, crypto, and HTTP modules; Gamma/Data remained stubs.
 
-[Unreleased]: https://github.com/Reddimus/polymarket-cpp/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Reddimus/polymarket-cpp/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/Reddimus/polymarket-cpp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.5.0
 [0.4.3]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.4.3

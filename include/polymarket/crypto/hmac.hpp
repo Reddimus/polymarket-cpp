@@ -52,14 +52,14 @@ using HmacSha256Hash = std::array<std::uint8_t, 32>;
 /// Generate L2 signature for API requests
 ///
 /// The signature is computed as:
-///   base64url(hmac_sha256(secret, timestamp + method + path + body))
+///   padded_base64url(hmac_sha256(secret, timestamp + method + path + body))
 ///
-/// @param api_secret Base64-encoded API secret
+/// @param api_secret Base64- or base64url-encoded API secret
 /// @param timestamp Unix timestamp string
 /// @param method HTTP method (GET, POST, DELETE)
-/// @param path Request path including query string
+/// @param path Request path (without query string)
 /// @param body Request body (empty for GET/DELETE)
-/// @return URL-safe base64 encoded signature
+/// @return Padded URL-safe base64 encoded signature
 [[nodiscard]] Result<std::string>
 generate_l2_signature(std::string_view api_secret, std::string_view timestamp,
 					  std::string_view method, std::string_view path, std::string_view body = "");

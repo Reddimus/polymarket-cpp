@@ -32,7 +32,7 @@ test -f "$scratch_dir/prefix/lib/cmake/polymarket/polymarketConfig.cmake"
 test -f "$scratch_dir/prefix/share/licenses/polymarket/LICENSE"
 test -f "$scratch_dir/prefix/share/licenses/polymarket/glaze-LICENSE"
 test -f "$scratch_dir/prefix/share/licenses/polymarket/secp256k1/COPYING"
-"$scratch_dir/prefix/bin/polymarket-us-cli" --version | grep -Fq "0.6.0"
+"$scratch_dir/prefix/bin/polymarket-us-cli" --version | grep -Fq "0.6.1"
 
 # Installed find_package consumer + README C++ examples.
 cmake -S "$source_dir/tests/consumer" -B "$scratch_dir/package" \

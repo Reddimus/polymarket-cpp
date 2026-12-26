@@ -48,6 +48,8 @@ Result<Amounts> compute_limit_amounts(const std::optional<Side>& side,
 	const Decimal max_price = Decimal::ONE - min_tick;
 	if (*price < min_tick || *price > max_price)
 		return std::unexpected(Error::validation("price is outside allowed tick range"));
+	if (price->raw() % min_tick.raw() != 0)
+		return std::unexpected(Error::validation("price must be a multiple of tick size"));
 
 	const std::uint64_t shares = size->to_uint64_scaled(6);
 	const std::uint64_t price_scaled = price->to_uint64_scaled(6);
@@ -70,6 +72,8 @@ Result<Amounts> compute_market_amounts(const std::optional<Side>& side,
 		return std::unexpected(
 			Error::validation("Market amount must be positive and price within tick bounds"));
 	}
+	if (effective_price.raw() % min_tick.raw() != 0)
+		return std::unexpected(Error::validation("price must be a multiple of tick size"));
 
 	const std::uint64_t amount_scaled = amount->to_uint64_scaled(6);
 	const std::uint64_t price_scaled = effective_price.to_uint64_scaled(6);
@@ -166,6 +170,8 @@ assemble_v2(const std::optional<uint256_t>& token_id, const std::optional<uint25
 	}
 	if (expiration && *expiration < 0)
 		return std::unexpected(Error::validation("expiration must be non-negative"));
+	if (order_type == OrderType::GTD && (!expiration.has_value() || *expiration <= 0))
+		return std::unexpected(Error::validation("GTD orders require a positive expiration"));
 	if (const Result<void> valid = validate_order_flags(order_type, post_only); !valid)
 		return std::unexpected(valid.error());
 	const Timestamp ts = timestamp_ms.value_or(now_ms());
@@ -241,7 +247,7 @@ Result<SignableOrder> OrderBuilder<Market>::build() const try {
 		return std::unexpected(amounts.error());
 	return assemble_v1(token_id_, *side_, *amounts, maker_, signer_, taker_, signature_type_,
 					   fee_rate_, nonce_, std::nullopt, salt_, order_type_.value_or(OrderType::FOK),
-					   std::nullopt);
+					   post_only_);
 } catch (const std::exception& error) {
 	return std::unexpected(Error::validation(error.what()));
 }
@@ -255,7 +261,7 @@ Result<SignableOrderV2> OrderBuilder<Market>::build_v2() const try {
 		return std::unexpected(amounts.error());
 	return assemble_v2(token_id_, position_id_, *side_, *amounts, maker_, signer_, signature_type_,
 					   expiration_, metadata_, builder_code_, timestamp_ms_, salt_,
-					   order_type_.value_or(OrderType::FOK), std::nullopt, defer_exec_);
+					   order_type_.value_or(OrderType::FOK), post_only_, defer_exec_);
 } catch (const std::exception& error) {
 	return std::unexpected(Error::validation(error.what()));
 }

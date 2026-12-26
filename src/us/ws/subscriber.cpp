@@ -11,6 +11,8 @@
 #include <iostream>
 #include <libwebsockets.h>
 #include <mutex>
+#include <openssl/crypto.h>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -72,7 +74,7 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 struct Subscriber::Impl : detail::WsRuntime {
 	SubscriberConfig cfg;
 	std::string receive_buffer;
-	crypto::Ed25519PrivateKey signing_key;
+	std::optional<crypto::Ed25519PrivateKey> signing_key;
 
 	// Pre-computed handshake auth headers — the upgrade fires once at
 	// connect time and we hand these to libwebsockets.
@@ -90,12 +92,12 @@ struct Subscriber::Impl : detail::WsRuntime {
 	detail::CallbackSlot<void(std::string_view)> message_cb;
 	detail::CallbackSlot<void(bool)> state_cb;
 
-	// signing_key is set in configure(); this placeholder is a 32-byte
-	// zero seed (a valid Ed25519 seed shape — the resulting key is
-	// never used because configure() replaces it before connect()).
-	Impl()
-		: signing_key(
-			  crypto::Ed25519PrivateKey::from_seed(std::array<std::uint8_t, 32>{}).value()) {}
+	Impl() = default;
+	~Impl() {
+		if (!cfg.secret_key.empty()) {
+			OPENSSL_cleanse(cfg.secret_key.data(), cfg.secret_key.size());
+		}
+	}
 
 	void enqueue(std::string frame) {
 		{
@@ -108,9 +110,12 @@ struct Subscriber::Impl : detail::WsRuntime {
 	/// Compute fresh handshake-time auth (called on every connect so
 	/// the timestamp stays inside Polymarket's ±30 s tolerance window).
 	Result<void> refresh_auth() {
+		if (!signing_key.has_value()) {
+			return std::unexpected(Error::validation("call configure() before connect()"));
+		}
 		auth_ts = now_unix_ms();
 		const std::string msg = canonical_message(auth_ts, "GET", "/v1/ws/markets");
-		auto sig = signing_key.sign(msg);
+		const Result<crypto::Ed25519Signature> sig = signing_key->sign(msg);
 		if (!sig.has_value())
 			return std::unexpected(sig.error());
 		auth_sig = crypto::base64_encode(std::span<const std::uint8_t>{sig->data(), sig->size()});
@@ -238,6 +243,15 @@ Subscriber& Subscriber::operator=(Subscriber&& other) noexcept {
 }
 
 Result<void> Subscriber::configure(SubscriberConfig cfg) {
+	struct SecretGuard {
+		std::string& value;
+		~SecretGuard() {
+			if (!value.empty()) {
+				OPENSSL_cleanse(value.data(), value.size());
+				value.clear();
+			}
+		}
+	} secret_guard{cfg.secret_key};
 	if (!impl_ || impl_->worker_running.load(std::memory_order_acquire))
 		return std::unexpected(Error::validation("Configure requires an idle client"));
 	if (cfg.key_id.empty() || cfg.host.empty() || cfg.port < 1 || cfg.port > 65535 ||
@@ -245,20 +259,28 @@ Result<void> Subscriber::configure(SubscriberConfig cfg) {
 		cfg.host.find_first_of(std::string_view{" \t\r\n\0", 5}) != std::string::npos)
 		return std::unexpected(Error::validation("Invalid WebSocket key, host, or port"));
 	// Decode + validate the secret (same path as REST Client).
-	auto decoded = crypto::base64_decode(cfg.secret_key);
+	Result<std::vector<std::uint8_t>> decoded = crypto::base64_decode(cfg.secret_key);
 	if (!decoded.has_value())
 		return std::unexpected(decoded.error());
 	if (decoded->size() != 64) {
+		const std::size_t got = decoded->size();
+		OPENSSL_cleanse(decoded->data(), decoded->size());
 		std::ostringstream m;
-		m << "Polymarket US secret must decode to 64 bytes, got " << decoded->size();
+		m << "Polymarket US secret must decode to 64 bytes, got " << got;
 		return std::unexpected(Error::validation(m.str()));
 	}
 	std::array<std::uint8_t, 32> seed{};
 	std::memcpy(seed.data(), decoded->data(), 32);
-	auto key = crypto::Ed25519PrivateKey::from_seed(seed);
+	OPENSSL_cleanse(decoded->data(), decoded->size());
+	Result<crypto::Ed25519PrivateKey> key = crypto::Ed25519PrivateKey::from_seed(seed);
+	OPENSSL_cleanse(seed.data(), seed.size());
 	if (!key.has_value())
 		return std::unexpected(key.error());
-	impl_->signing_key = std::move(*key);
+	if (!cfg.secret_key.empty()) {
+		OPENSSL_cleanse(cfg.secret_key.data(), cfg.secret_key.size());
+		cfg.secret_key.clear();
+	}
+	impl_->signing_key.emplace(std::move(*key));
 	impl_->cfg = std::move(cfg);
 	return {};
 }
@@ -310,7 +332,8 @@ Result<void> Subscriber::connect() {
 	ci.path = "/v1/ws/markets";
 	ci.host = state->cfg.host.c_str();
 	ci.origin = state->cfg.host.c_str();
-	ci.protocol = kProtocols[0].name;
+	ci.protocol = nullptr;
+	ci.local_protocol_name = kProtocols[0].name;
 	ci.ssl_connection = state->cfg.use_tls ? LCCSCF_USE_SSL : 0;
 
 	state->wsi = lws_client_connect_via_info(&ci);
@@ -345,8 +368,10 @@ Result<void> Subscriber::connect() {
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
-	if (!state->connected.load(std::memory_order_acquire))
+	if (!state->connected.load(std::memory_order_acquire)) {
+		state->stop();
 		return std::unexpected(Error::network("WebSocket closed during handshake"));
+	}
 	return {};
 }
 

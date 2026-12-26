@@ -19,6 +19,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <openssl/crypto.h>
 #include <polymarket/us/client.hpp>
 #include <sstream>
 #include <string>
@@ -111,18 +112,39 @@ void print_help() {
 /// underlying Result type would be a future improvement.
 std::string classify_error(const std::string& message,
 						   std::optional<pm::ErrorCode> code = std::nullopt) {
-	if (code == pm::ErrorCode::AuthError || message.find("credentials") != std::string::npos ||
+	if (code.has_value()) {
+		switch (*code) {
+			case pm::ErrorCode::AuthError:
+				return "auth";
+			case pm::ErrorCode::RateLimitError:
+			case pm::ErrorCode::NetworkError:
+			case pm::ErrorCode::TimeoutError:
+			case pm::ErrorCode::ServerError:
+				return "transport";
+			case pm::ErrorCode::ValidationError:
+			case pm::ErrorCode::BadRequestError:
+			case pm::ErrorCode::NotFoundError:
+				return "bad_request";
+			case pm::ErrorCode::None:
+			case pm::ErrorCode::ParseError:
+			case pm::ErrorCode::CryptoError:
+			case pm::ErrorCode::WebSocketError:
+			case pm::ErrorCode::InternalError:
+				break;
+		}
+	}
+	if (message.find("credentials") != std::string::npos ||
 		message.find("HTTP 401") != std::string::npos ||
 		message.find("HTTP 403") != std::string::npos) {
 		return "auth";
 	}
-	if (code == pm::ErrorCode::ValidationError || code == pm::ErrorCode::BadRequestError ||
-		message.find("HTTP 4") != std::string::npos) {
+	if (message.find("HTTP 429") != std::string::npos) {
+		return "transport";
+	}
+	if (message.find("HTTP 4") != std::string::npos) {
 		return "bad_request";
 	}
-	if (code == pm::ErrorCode::NetworkError || code == pm::ErrorCode::TimeoutError ||
-		code == pm::ErrorCode::ServerError || code == pm::ErrorCode::RateLimitError ||
-		message.find("HTTP 5") != std::string::npos ||
+	if (message.find("HTTP 5") != std::string::npos ||
 		message.find("timeout") != std::string::npos ||
 		message.find("CURLE_") != std::string::npos) {
 		return "transport";
@@ -314,6 +336,13 @@ std::string load_text_file(const std::string& path, std::string& err_out) {
 
 bool load_credentials(const std::string& path, pm::us::Credentials& out, std::string& err_out) {
 	std::string text = load_text_file(path, err_out);
+	struct TextCleanser {
+		std::string& ref;
+		~TextCleanser() {
+			if (!ref.empty())
+				OPENSSL_cleanse(ref.data(), ref.size());
+		}
+	} cleanser{text};
 	if (!err_out.empty())
 		return false;
 	if (text.empty()) {
@@ -328,8 +357,9 @@ bool load_credentials(const std::string& path, pm::us::Credentials& out, std::st
 		glz_node parsed{};
 		glz::error_ctx ec = glz::read<polymarket::detail::kReadOptions>(parsed, text);
 		if (ec) {
-			err_out = "credentials JSON parse: ";
-			err_out.append(glz::format_error(ec, text));
+			// Never include glz::format_error(ec, text): it echoes raw file content containing
+			// secrets.
+			err_out = "failed to parse credentials JSON";
 			return false;
 		}
 		std::string field_err;
@@ -501,7 +531,8 @@ int run_public_command(const Args& args) {
 		if (!args.pretty) {
 			const pm::Result<std::string> raw = client.get_markets(f);
 			if (!raw)
-				return emit_err(classify_error(raw.error().message()), raw.error().message());
+				return emit_err(classify_error(raw.error().message(), raw.error().code()),
+								raw.error().message());
 			emit_ok(wrap_body(*raw));
 			return 0;
 		}
@@ -587,8 +618,13 @@ int main(int argc, char** argv) {
 
 	pm::us::Client client(args.api_base_url.empty() ? pm::us::Client::kAuthedHost
 													: std::string_view{args.api_base_url});
-	if (pm::Result<void> rc = client.set_credentials(creds); !rc.has_value())
-		return emit_err("auth", rc.error().message());
+	const pm::Result<void> cred_rc = client.set_credentials(std::move(creds));
+	if (!creds.secret_key.empty()) {
+		OPENSSL_cleanse(creds.secret_key.data(), creds.secret_key.size());
+		creds.secret_key.clear();
+	}
+	if (!cred_rc.has_value())
+		return emit_err("auth", cred_rc.error().message());
 
 	std::ostringstream buf;
 	buf << std::cin.rdbuf();
