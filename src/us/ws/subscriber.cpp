@@ -344,7 +344,6 @@ Result<void> Subscriber::connect() {
 		return std::unexpected(Error::network("Previous worker is stopping"));
 	if (!detail::keep_tls_initialized())
 		return std::unexpected(Error::network("TLS initialization failed"));
-	detail::RetiredThreads::instance().reap();
 	state->should_stop.store(false, std::memory_order_release);
 	{
 		const std::lock_guard lock(state->send_mutex);

@@ -83,19 +83,25 @@ Result<std::vector<std::uint8_t>> base64_decode_impl(std::string_view encoded, b
 		if (c == '=') {
 			++padding;
 			if (padding > 2) {
-				OPENSSL_cleanse(result.data(), result.size());
+				if (!result.empty()) {
+					OPENSSL_cleanse(result.data(), result.size());
+				}
 				return std::unexpected(Error::parse("Invalid base64 padding"));
 			}
 			continue;
 		}
 		if (padding > 0) {
-			OPENSSL_cleanse(result.data(), result.size());
+			if (!result.empty()) {
+				OPENSSL_cleanse(result.data(), result.size());
+			}
 			return std::unexpected(Error::parse("Invalid base64 padding"));
 		}
 
 		const int value = decode_table[static_cast<unsigned char>(c)];
 		if (value < 0) {
-			OPENSSL_cleanse(result.data(), result.size());
+			if (!result.empty()) {
+				OPENSSL_cleanse(result.data(), result.size());
+			}
 			return std::unexpected(Error::parse("Invalid base64 character"));
 		}
 
@@ -110,7 +116,9 @@ Result<std::vector<std::uint8_t>> base64_decode_impl(std::string_view encoded, b
 	}
 
 	if (digits % 4 == 1 || (padding > 0 && (digits + padding) % 4 != 0)) {
-		OPENSSL_cleanse(result.data(), result.size());
+		if (!result.empty()) {
+			OPENSSL_cleanse(result.data(), result.size());
+		}
 		return std::unexpected(Error::parse("Invalid base64 length"));
 	}
 

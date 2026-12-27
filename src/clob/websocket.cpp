@@ -360,7 +360,6 @@ VoidResult WebSocketClient::connect() {
 		return std::unexpected(Error::network("Previous worker is stopping"));
 	if (!detail::keep_tls_initialized())
 		return std::unexpected(Error::network("TLS initialization failed"));
-	detail::RetiredThreads::instance().reap();
 	state->should_stop.store(false, std::memory_order_release);
 	{
 		const std::lock_guard lock(state->send_mutex);
@@ -549,19 +548,23 @@ Result<SubscriptionId> WebSocketClient::subscribe_user(const std::vector<Bytes32
 	if (!creds.has_value()) {
 		return std::unexpected(Error::validation("subscribe_user requires Credentials"));
 	}
-	std::ostringstream o;
-	if (impl_->initial_subscription)
-		o << R"({"operation":"subscribe","markets":)" << bytes32_array_json(markets) << '}';
-	else {
+	struct StringGuard {
+		std::string& value;
+		~StringGuard() noexcept { cleanse_string(value); }
+	};
+	std::string frame;
+	StringGuard frame_guard{frame};
+	if (impl_->initial_subscription) {
+		frame = R"({"operation":"subscribe","markets":)";
+		frame += bytes32_array_json(markets);
+		frame += '}';
+	} else {
 		glz_node auth;
 		auth["apiKey"] = creds->api_key;
 		auth["secret"] = creds->api_secret;
 		auth["passphrase"] = creds->passphrase;
 		std::string encoded;
-		struct StringGuard {
-			std::string& value;
-			~StringGuard() noexcept { cleanse_string(value); }
-		} encoded_guard{encoded};
+		StringGuard encoded_guard{encoded};
 		(void)glz::write_json(auth, encoded);
 		if (auth.is_object()) {
 			glz_node::object_t& obj = auth.get_object();
@@ -571,11 +574,13 @@ Result<SubscriptionId> WebSocketClient::subscribe_user(const std::vector<Bytes32
 				}
 			}
 		}
-		o << R"({"type":"user","auth":)" << encoded << R"(,"markets":)"
-		  << bytes32_array_json(markets) << '}';
+		frame.reserve(encoded.size() + 48 + markets.size() * 69);
+		frame = R"({"type":"user","auth":)";
+		frame += encoded;
+		frame += R"(,"markets":)";
+		frame += bytes32_array_json(markets);
+		frame += '}';
 	}
-	std::string frame = o.str();
-	o.str({});
 	impl_->enqueue(std::move(frame));
 	impl_->initial_subscription = true;
 	SubscriptionId sub{impl_->next_sub_id.fetch_add(1, std::memory_order_relaxed)};

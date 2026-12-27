@@ -4,6 +4,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <curl/curl.h>
 #include <limits>
 #include <openssl/crypto.h>
@@ -106,8 +107,22 @@ void cleanse_string(std::string& value) noexcept {
 		value.clear();
 	}
 }
+void cleanse_header_map(std::map<std::string, std::string>& headers) noexcept {
+	for (auto& [key, value] : headers) {
+		(void)key;
+		cleanse_string(value);
+	}
+}
+void cleanse_and_free_slist(curl_slist* list) noexcept {
+	for (curl_slist* node = list; node != nullptr; node = node->next) {
+		if (node->data != nullptr) {
+			OPENSSL_cleanse(node->data, std::strlen(node->data));
+		}
+	}
+	curl_slist_free_all(list);
+}
 bool starts_with_https(std::string_view url) noexcept {
-	const std::size_t first = url.find_first_not_of(" \t");
+	const std::size_t first = url.find_first_not_of(" \t\v\f");
 	if (first == url.npos || url.size() - first < 8)
 		return false;
 	constexpr std::string_view kScheme = "https://";
@@ -212,12 +227,14 @@ Client::Client(ClientConfig config) : impl_(std::make_unique<Impl>()), config_(s
 Client::~Client() {
 	if (config_.proxy_password)
 		cleanse_string(*config_.proxy_password);
+	cleanse_header_map(default_headers_);
 }
 Client::Client(Client&&) noexcept = default;
 Client& Client::operator=(Client&& other) noexcept {
 	if (this != &other) {
 		if (config_.proxy_password)
 			cleanse_string(*config_.proxy_password);
+		cleanse_header_map(default_headers_);
 		impl_ = std::move(other.impl_);
 		config_ = std::move(other.config_);
 		default_headers_ = std::move(other.default_headers_);
@@ -256,8 +273,8 @@ Result<Response> Client::execute(const Request& request) {
 			return std::unexpected(Error::validation("Invalid HTTP header"));
 		merged[lower(name)] = value;
 	}
-	using HeaderList = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
-	HeaderList headers(nullptr, &curl_slist_free_all);
+	using HeaderList = std::unique_ptr<curl_slist, decltype(&cleanse_and_free_slist)>;
+	HeaderList headers(nullptr, &cleanse_and_free_slist);
 	for (const auto& [name, value] : merged) {
 		std::string text = name;
 		if (value.empty()) {
@@ -388,10 +405,12 @@ Result<Response> Client::del(std::string_view url) {
 void Client::set_default_header(std::string_view name, std::string_view value) {
 	const std::string target = lower(std::string(name));
 	for (auto it = default_headers_.begin(); it != default_headers_.end();) {
-		if (lower(it->first) == target)
+		if (lower(it->first) == target) {
+			cleanse_string(it->second);
 			it = default_headers_.erase(it);
-		else
+		} else {
 			++it;
+		}
 	}
 	default_headers_[std::string(name)] = value;
 }

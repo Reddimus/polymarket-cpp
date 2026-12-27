@@ -386,6 +386,22 @@ struct Client::Impl {
 			req.body = std::move(body);
 			req.json_content();
 		}
+		struct AuthHeaderGuard {
+			std::map<std::string, std::string>& headers;
+			bool active;
+			~AuthHeaderGuard() noexcept {
+				if (!active) {
+					return;
+				}
+				for (auto& [key, val] : headers) {
+					(void)key;
+					if (!val.empty()) {
+						OPENSSL_cleanse(val.data(), val.size());
+						val.clear();
+					}
+				}
+			}
+		} auth_guard{req.headers, authed};
 		if (authed) {
 			const Result<void> auth = add_l2_auth(req, attach_builder);
 			if (!auth)

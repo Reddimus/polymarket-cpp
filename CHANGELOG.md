@@ -18,13 +18,17 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **WebSocket shutdown:** Stop delivering queued messages after disconnect
   and cancel pending callbacks on destruction. CLOB and US callbacks can
   shut down each other's streams without waiting on each other's threads.
-  Defer joining workers retired from callbacks until thread-local
-  destructors finish and reap completed workers on subsequent retirements.
+  Defer joining workers retired from callbacks and reap exited workers
+  non-blockingly using OS-level exit checks without a background thread,
+  keeping each pool alive across teardown so callbacks and `connect()`
+  never block joining another worker.
 - **Transport and secret hygiene:** Prevent HTTPS requests from redirecting
   to plaintext HTTP, enforce TLS peer and host verification explicitly,
-  cleanse HTTP header maps, proxy password storage, and outbound WebSocket
-  frame/auth buffers with `OPENSSL_cleanse`, and JSON-escape all fields in
-  US WebSocket subscribe frames.
+  cleanse HTTP header maps, default headers, `curl_slist` nodes, proxy
+  password storage, CLOB auth request headers, and outbound WebSocket
+  frame/auth buffers (without intermediate `std::ostringstream` copies)
+  with `OPENSSL_cleanse`, and JSON-escape all fields in US WebSocket
+  subscribe frames.
 - **CLI warnings:** Remove an unused helper in `polymarket-us-cli` so strict
   `-Wall -Wextra -Wpedantic -Werror` builds succeed cleanly.
 - Keep HTTP status lines out of response headers when a reason phrase contains a colon.

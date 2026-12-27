@@ -110,7 +110,6 @@ int exercise(Factory factory, std::string_view mode) {
 			if (backup)
 				backup->disconnect();
 		}
-		return 0;
 	} else {
 		std::atomic<int> messages = 0;
 		std::atomic<bool> complete = false;
