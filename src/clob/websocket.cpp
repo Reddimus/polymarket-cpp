@@ -140,6 +140,8 @@ struct WebSocketClient::Impl : detail::WsRuntime {
 		}
 	}
 
+	void retire() { WsRuntime::retire(state_cb, message_cb, error_cb); }
+
 	void enqueue(std::string frame) {
 		{
 			std::lock_guard<std::mutex> g(send_mutex);
@@ -149,7 +151,7 @@ struct WebSocketClient::Impl : detail::WsRuntime {
 	}
 
 	void emit_error(int code, const std::string& msg) const {
-		if (error_cb) {
+		if (!should_stop.load(std::memory_order_acquire) && error_cb) {
 			error_cb(WsError{code, msg});
 		}
 	}
@@ -165,6 +167,8 @@ static int clob_ws_callback(struct lws* wsi, enum lws_callback_reasons reason, v
 
 		switch (reason) {
 			case LWS_CALLBACK_CLIENT_ESTABLISHED: {
+				if (impl->should_stop.load(std::memory_order_acquire))
+					return -1;
 				impl->connected.store(true, std::memory_order_release);
 				impl->last_ping = std::chrono::steady_clock::now();
 				if (impl->state_cb) {
@@ -174,6 +178,8 @@ static int clob_ws_callback(struct lws* wsi, enum lws_callback_reasons reason, v
 			}
 
 			case LWS_CALLBACK_CLIENT_RECEIVE: {
+				if (impl->should_stop.load(std::memory_order_acquire))
+					return -1;
 				if (!in || !len) {
 					return 0;
 				}
@@ -207,6 +213,8 @@ static int clob_ws_callback(struct lws* wsi, enum lws_callback_reasons reason, v
 				};
 				if (parsed.is_array()) {
 					for (const glz_node& el : parsed.get_array()) {
+						if (impl->should_stop.load(std::memory_order_acquire))
+							break;
 						dispatch_one(el);
 					}
 				} else {
@@ -216,6 +224,8 @@ static int clob_ws_callback(struct lws* wsi, enum lws_callback_reasons reason, v
 			}
 
 			case LWS_CALLBACK_CLIENT_WRITEABLE: {
+				if (impl->should_stop.load(std::memory_order_acquire))
+					return -1;
 				std::string frame;
 				{
 					std::lock_guard<std::mutex> g(impl->send_mutex);
@@ -291,14 +301,17 @@ WebSocketClient::WebSocketClient(WsConfig config, Credentials credentials)
 }
 
 WebSocketClient::~WebSocketClient() {
-	disconnect();
+	if (impl_)
+		impl_->retire();
 }
 
 WebSocketClient::WebSocketClient(WebSocketClient&&) noexcept = default;
 WebSocketClient& WebSocketClient::operator=(WebSocketClient&& other) noexcept {
 	if (this != &other) {
-		disconnect();
-		impl_ = std::move(other.impl_);
+		std::shared_ptr<Impl> incoming = std::move(other.impl_);
+		if (impl_)
+			impl_->retire();
+		impl_ = std::move(incoming);
 	}
 	return *this;
 }
@@ -317,8 +330,11 @@ VoidResult WebSocketClient::connect() {
 	if (user_channel && (!creds.has_value() || creds->api_key.empty() ||
 						 creds->api_secret.empty() || creds->passphrase.empty()))
 		return std::unexpected(Error::validation("User channel requires API credentials"));
+	if (!state->can_connect())
+		return std::unexpected(
+			Error::network("Cannot connect during teardown or from a stream callback"));
 	state->stop();
-	if (state->worker_running.load(std::memory_order_acquire))
+	if (!state->can_connect() || state->worker_running.load(std::memory_order_acquire))
 		return std::unexpected(Error::network("Previous worker is stopping"));
 	if (!detail::keep_tls_initialized())
 		return std::unexpected(Error::network("TLS initialization failed"));

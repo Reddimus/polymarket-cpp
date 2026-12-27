@@ -52,6 +52,12 @@ int exercise(Factory factory, std::string_view mode) {
 	} else {
 		std::atomic<int> messages = 0;
 		std::atomic<bool> complete = false;
+		std::weak_ptr<int> pending;
+		if (mode == "destroy") {
+			const std::shared_ptr<int> capture = std::make_shared<int>(0);
+			pending = capture;
+			client->on_state_change([capture](bool) {});
+		}
 		client->on_message([&](const auto& message) {
 			if constexpr (std::is_same_v<typename decltype(client)::element_type,
 										 polymarket::us::ws::Subscriber>) {
@@ -75,7 +81,7 @@ int exercise(Factory factory, std::string_view mode) {
 		while (!complete.load(std::memory_order_acquire) &&
 			   std::chrono::steady_clock::now() < deadline)
 			std::this_thread::sleep_for(5ms);
-		if (!complete || messages != 1)
+		if (!complete || messages != 1 || !pending.expired())
 			return 16;
 		if (client)
 			client->disconnect();

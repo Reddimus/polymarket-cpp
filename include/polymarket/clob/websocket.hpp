@@ -191,8 +191,10 @@ enum class ChannelType {
 ///
 /// One /ws/market or /ws/user connection per client; use two clients for both.
 /// Reconnect explicitly and register subscriptions again after a close.
-/// Callbacks run on the service thread and may disconnect or destroy the client.
-/// Their exceptions are contained; externally serialize other client operations.
+/// Service callbacks can disconnect or destroy either client without waiting for
+/// a worker. Destruction cancels pending callbacks. An active callback must own
+/// its captures through return. Call connect() outside callbacks and externally
+/// serialize other operations. Callback exceptions are contained.
 class WebSocketClient {
 public:
 	/// Create a WebSocket client for public market data

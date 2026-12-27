@@ -15,6 +15,9 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **WebSocket shutdown:** Stop delivering queued messages after disconnect
+  and cancel pending callbacks on destruction. CLOB and US callbacks can
+  shut down each other's streams without waiting on each other's threads.
 - Keep HTTP status lines out of response headers when a reason phrase contains a colon.
 - **HTTP writes:** Start writes on a fresh connection so libcurl cannot
   repeat them when a reused connection closes without a response. GET

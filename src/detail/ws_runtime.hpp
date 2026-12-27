@@ -31,7 +31,7 @@ inline bool keep_tls_initialized() {
 	return keeper != nullptr;
 }
 
-// Callback-owned shutdown cannot join its own worker. Reap it before process exit.
+// Joining between callbacks can deadlock. Reap their workers before process exit.
 class RetiredThreads {
 public:
 	static RetiredThreads& instance() {
@@ -40,7 +40,9 @@ public:
 	}
 	~RetiredThreads() noexcept {
 		try {
-			reap(true);
+			// A retiring worker may destroy another client during the join.
+			while (reap(true)) {
+			}
 		} catch (...) {
 			// Best-effort process-exit cleanup; cannot propagate from destructor.
 			threads_.clear();
@@ -56,7 +58,7 @@ public:
 				thread.detach();
 		}
 	}
-	void reap(bool all = false) {
+	bool reap(bool all = false) {
 		std::vector<Record> ready;
 		{
 			const std::lock_guard lock(mutex_);
@@ -86,6 +88,7 @@ public:
 				else
 					record.thread.join();
 			}
+		return !ready.empty();
 	}
 
 private:
@@ -121,17 +124,31 @@ struct WsRuntime {
 			lws_context_destroy(previous);
 		timer_.sul = {};
 	}
+	[[nodiscard]] bool can_connect() const { return !on_service_thread_ && !retired_; }
+
+	template <class... Slots>
+	void retire(Slots&... slots) {
+		retired_ = true;
+		should_stop.store(true, std::memory_order_release);
+		connected.store(false, std::memory_order_release);
+		(slots.close(), ...);
+		stop();
+	}
+
 	void stop() {
 		should_stop.store(true, std::memory_order_release);
 		connected.store(false, std::memory_order_release);
 		wake();
+		// Leave an ordinary callback disconnect joinable by the next caller.
+		if (on_service_thread_ && !retired_)
+			return;
 		std::thread previous;
 		{
 			const std::lock_guard lock(thread_mutex_);
 			previous = std::move(thread_);
 		}
 		if (previous.joinable()) {
-			if (previous.get_id() == std::this_thread::get_id())
+			if (on_service_thread_)
 				RetiredThreads::instance().adopt(std::move(previous), finished_);
 			else
 				previous.join();
@@ -152,6 +169,7 @@ struct WsRuntime {
 			const std::lock_guard lock(thread_mutex_);
 			thread_ = std::thread(
 				[state, ready, active, tick, completion = std::move(completion)]() mutable {
+					on_service_thread_ = true;
 					ready->wait();
 					try {
 						while (!state->should_stop.load(std::memory_order_acquire)) {
@@ -190,6 +208,8 @@ private:
 		owner.wake();
 		lws_sul_schedule(owner.context, 0, sul, &timer_callback, 100000);
 	}
+	inline static thread_local bool on_service_thread_{false};
+	std::atomic<bool> retired_{false};
 	std::mutex context_mutex_;
 	std::mutex thread_mutex_;
 	std::thread thread_;

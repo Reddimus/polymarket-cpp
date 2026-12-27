@@ -99,6 +99,8 @@ struct Subscriber::Impl : detail::WsRuntime {
 		}
 	}
 
+	void retire() { WsRuntime::retire(state_cb, message_cb); }
+
 	void enqueue(std::string frame) {
 		{
 			std::lock_guard<std::mutex> g(send_mutex);
@@ -151,6 +153,8 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 			}
 
 			case LWS_CALLBACK_CLIENT_ESTABLISHED: {
+				if (impl->should_stop.load(std::memory_order_acquire))
+					return -1;
 				impl->connected.store(true, std::memory_order_release);
 				if (impl->state_cb)
 					impl->state_cb(true);
@@ -158,6 +162,8 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 			}
 
 			case LWS_CALLBACK_CLIENT_RECEIVE: {
+				if (impl->should_stop.load(std::memory_order_acquire))
+					return -1;
 				if (in && len) {
 					if (len > kMaxFrameSize - impl->receive_buffer.size())
 						return -1;
@@ -171,6 +177,8 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 			}
 
 			case LWS_CALLBACK_CLIENT_WRITEABLE: {
+				if (impl->should_stop.load(std::memory_order_acquire))
+					return -1;
 				std::string frame;
 				{
 					std::lock_guard<std::mutex> g(impl->send_mutex);
@@ -231,13 +239,16 @@ static const struct lws_protocols kProtocols[] = {
 
 Subscriber::Subscriber() : impl_(std::make_shared<Impl>()) {}
 Subscriber::~Subscriber() {
-	disconnect();
+	if (impl_)
+		impl_->retire();
 }
 Subscriber::Subscriber(Subscriber&&) noexcept = default;
 Subscriber& Subscriber::operator=(Subscriber&& other) noexcept {
 	if (this != &other) {
-		disconnect();
-		impl_ = std::move(other.impl_);
+		std::shared_ptr<Impl> incoming = std::move(other.impl_);
+		if (impl_)
+			impl_->retire();
+		impl_ = std::move(incoming);
 	}
 	return *this;
 }
@@ -297,8 +308,11 @@ Result<void> Subscriber::connect() {
 	// disconnect (e.g. 502 from the upstream) would move-assign a new
 	// std::thread over a still-joinable service thread, calling
 	// std::terminate() and crashing the process.
+	if (!state->can_connect())
+		return std::unexpected(
+			Error::network("Cannot connect during teardown or from a stream callback"));
 	state->stop();
-	if (state->worker_running.load(std::memory_order_acquire))
+	if (!state->can_connect() || state->worker_running.load(std::memory_order_acquire))
 		return std::unexpected(Error::network("Previous worker is stopping"));
 	if (!detail::keep_tls_initialized())
 		return std::unexpected(Error::network("TLS initialization failed"));
