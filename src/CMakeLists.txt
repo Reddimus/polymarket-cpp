@@ -26,7 +26,10 @@ add_library(polymarket_http STATIC
     http/client.cpp
 )
 polymarket_configure_target(polymarket_http)
-target_link_libraries(polymarket_http PUBLIC polymarket_core CURL::libcurl Threads::Threads)
+target_link_libraries(polymarket_http
+    PUBLIC polymarket_core CURL::libcurl Threads::Threads
+    PRIVATE OpenSSL::Crypto
+)
 if(WIN32)
     target_compile_definitions(polymarket_http PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
