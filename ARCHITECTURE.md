@@ -68,5 +68,7 @@ flowchart TD
   same instance. Moved-from clients return explicit `ErrorCode::ValidationError`.
 - WebSocket callbacks execute on a dedicated service thread, catch exceptions at the boundary, and
   reassemble fragmented payloads up to 1 MiB.
-- Write operations (`POST /order`, `DELETE /order`, `POST /v1/orders`) execute a single attempt so
-  transient errors never duplicate live orders; idempotent GET requests honor configured retries.
+- Write operations (`POST /order`, `DELETE /order`, `POST /v1/orders`) start on a fresh
+  connection to prevent libcurl from replaying a write after a stale connection closes.
+  If the response is lost, check the order status before resubmitting. GET requests
+  reuse connections and honor configured retries.

@@ -147,7 +147,9 @@ private:
 };
 
 polymarket::us::Credentials fixture_us_creds() {
-	return {"fixture-key", std::string(86, 'A') + "=="};
+	std::string encoded(86, 'A');
+	encoded.append(2, '=');
+	return {"fixture-key", std::move(encoded)};
 }
 
 } // namespace

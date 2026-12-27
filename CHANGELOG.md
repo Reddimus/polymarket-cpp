@@ -8,8 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.6.1] - 2026-12-26
 
+### Performance
+
+- Format fixed-point prices and sizes with integer conversion, avoiding a
+  locale-aware stream for every decimal in an order book.
+
 ### Fixed
 
+- **HTTP writes:** Start writes on a fresh connection so libcurl cannot
+  repeat them when a reused connection closes without a response. GET
+  requests continue to reuse connections.
 - **US account reads:** Keep `get_account` as an alias for `get_balance` in the SDK
   and CLI. Both use the documented `GET /v1/account/balances` endpoint. The previous
   `/v1/account` request returned HTTP 404.
@@ -44,6 +52,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   libwebsockets protocol handlers via `local_protocol_name` without advertising
   spurious `Sec-WebSocket-Protocol` headers, and join WebSocket workers when
   handshakes close early.
+
+### Documentation
+
+- Add separate build and test instructions for native Windows 11 x64 and
+  Ubuntu 24.04 or 26.04 on WSL 2 in `CONTRIBUTING.md`.
 
 ## [0.6.0] - 2026-12-14
 

@@ -32,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -309,7 +310,9 @@ TEST_CASE("URL components preserve byte values and query precision", "[http]") {
 }
 
 polymarket::us::Credentials dummy_credentials() {
-	return {"fixture", std::string(86, 'A') + "=="};
+	std::string encoded(86, 'A');
+	encoded.append(2, '=');
+	return {"fixture", std::move(encoded)};
 }
 TEST_CASE("US order body matches current amount and time-in-force schema", "[http][us][contract]") {
 	LoopbackServer server(http_response(200, "{}"));

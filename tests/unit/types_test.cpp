@@ -201,6 +201,9 @@ TEST_CASE("Decimal bounds, sign and checked arithmetic", "[types][regression]") 
 					  std::out_of_range);
 	const Decimal maximum(std::numeric_limits<std::int64_t>::max());
 	const Decimal minimum(std::numeric_limits<std::int64_t>::min());
+	REQUIRE(maximum.to_string() == "9223372036854.775807");
+	REQUIRE(minimum.to_string() == "-9223372036854.775808");
+	REQUIRE(Decimal("-0.000010").to_string() == "-0.00001");
 	REQUIRE((maximum * Decimal::ONE).raw() == maximum.raw());
 	REQUIRE((minimum / Decimal::ONE).raw() == minimum.raw());
 	REQUIRE((Decimal("1000000") * Decimal("1000000")).to_string() == "1000000000000");

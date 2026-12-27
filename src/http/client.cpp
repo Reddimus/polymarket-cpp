@@ -254,7 +254,10 @@ Result<Response> Client::execute(const Request& request) {
 				   static_cast<std::chrono::seconds::rep>(std::numeric_limits<long>::max())));
 	set(CURLOPT_TCP_KEEPIDLE, keepalive_secs);
 	set(CURLOPT_TCP_KEEPINTVL, keepalive_secs);
-	set(CURLOPT_FORBID_REUSE, 0L);
+	// A reused connection that closes before a response can make libcurl
+	// resend the entire request. Keep pooling reads, but start writes fresh.
+	if (request.method != Method::GET)
+		set(CURLOPT_FRESH_CONNECT, 1L);
 #ifdef CURL_HTTP_VERSION_2TLS
 	const curl_version_info_data* version_info = curl_version_info(CURLVERSION_NOW);
 	if (version_info && (version_info->features & CURL_VERSION_HTTP2) != 0)
