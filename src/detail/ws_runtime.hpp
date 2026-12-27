@@ -9,16 +9,25 @@
 #include <libwebsockets.h>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
-#if defined(__linux__) && defined(__GLIBC__) && defined(_GNU_SOURCE)
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
+
+#if defined(__linux__) && defined(__GLIBC__) && defined(_GNU_SOURCE)
 #define POLYMARKET_USE_PTHREAD_TRYJOIN 1
+#define POLYMARKET_USE_PTHREAD_EXIT_KEY 0
+#elif !defined(_WIN32)
+#define POLYMARKET_USE_PTHREAD_TRYJOIN 0
+#define POLYMARKET_USE_PTHREAD_EXIT_KEY 1
 #else
 #define POLYMARKET_USE_PTHREAD_TRYJOIN 0
+#define POLYMARKET_USE_PTHREAD_EXIT_KEY 0
 #endif
 
 #if defined(_WIN32)
@@ -49,8 +58,8 @@ inline bool keep_tls_initialized() {
 	return keeper != nullptr;
 }
 
-// Move-only worker handle whose try_join() succeeds only after full OS-level
-// thread exit (including TLS and pthread_key_t / FLS destructors).
+// Move-only worker handle with a strictly non-blocking try_reap() that
+// reclaims exited workers without blocking the caller or spawning a background thread.
 class WorkerThread {
 public:
 	WorkerThread() noexcept = default;
@@ -60,6 +69,18 @@ public:
 		std::unique_ptr<StartData> data = std::make_unique<StartData>(StartData{std::move(task)});
 		const int rc = pthread_create(&handle_, nullptr, &WorkerThread::start_routine, data.get());
 		if (rc != 0) {
+			throw std::system_error(rc, std::generic_category(), "pthread_create failed");
+		}
+		const StartData* const transferred = data.release();
+		(void)transferred;
+		joinable_ = true;
+#elif POLYMARKET_USE_PTHREAD_EXIT_KEY
+		exited_ = std::make_shared<std::atomic<bool>>(false);
+		std::unique_ptr<StartData> data =
+			std::make_unique<StartData>(StartData{std::move(task), exited_});
+		const int rc = pthread_create(&handle_, nullptr, &WorkerThread::start_routine, data.get());
+		if (rc != 0) {
+			exited_.reset();
 			throw std::system_error(rc, std::generic_category(), "pthread_create failed");
 		}
 		const StartData* const transferred = data.release();
@@ -92,7 +113,7 @@ public:
 	}
 
 	[[nodiscard]] bool joinable() const noexcept {
-#if POLYMARKET_USE_PTHREAD_TRYJOIN
+#if POLYMARKET_USE_PTHREAD_TRYJOIN || POLYMARKET_USE_PTHREAD_EXIT_KEY
 		return joinable_;
 #else
 		return thread_.joinable();
@@ -100,14 +121,14 @@ public:
 	}
 
 	[[nodiscard]] bool is_current_thread() const noexcept {
-#if POLYMARKET_USE_PTHREAD_TRYJOIN
+#if POLYMARKET_USE_PTHREAD_TRYJOIN || POLYMARKET_USE_PTHREAD_EXIT_KEY
 		return joinable_ && pthread_equal(handle_, pthread_self()) != 0;
 #else
 		return thread_.joinable() && thread_.get_id() == std::this_thread::get_id();
 #endif
 	}
 
-	[[nodiscard]] bool try_join() noexcept {
+	[[nodiscard]] bool try_reap() noexcept {
 		if (!joinable()) {
 			return true;
 		}
@@ -120,6 +141,12 @@ public:
 			joinable_ = false;
 			handle_ = pthread_t{};
 			return true;
+		}
+		return false;
+#elif POLYMARKET_USE_PTHREAD_EXIT_KEY
+		if (exited_ && exited_->load(std::memory_order_acquire)) {
+			detach();
+			return !joinable_;
 		}
 		return false;
 #elif defined(_WIN32)
@@ -145,13 +172,16 @@ public:
 		if (is_current_thread()) {
 			throw std::system_error(std::make_error_code(std::errc::resource_deadlock_would_occur));
 		}
-#if POLYMARKET_USE_PTHREAD_TRYJOIN
+#if POLYMARKET_USE_PTHREAD_TRYJOIN || POLYMARKET_USE_PTHREAD_EXIT_KEY
 		const int rc = pthread_join(handle_, nullptr);
 		if (rc != 0) {
 			throw std::system_error(rc, std::generic_category(), "pthread_join failed");
 		}
 		joinable_ = false;
 		handle_ = pthread_t{};
+#if POLYMARKET_USE_PTHREAD_EXIT_KEY
+		exited_.reset();
+#endif
 #else
 		thread_.join();
 #endif
@@ -161,10 +191,13 @@ public:
 		if (!joinable()) {
 			return;
 		}
-#if POLYMARKET_USE_PTHREAD_TRYJOIN
+#if POLYMARKET_USE_PTHREAD_TRYJOIN || POLYMARKET_USE_PTHREAD_EXIT_KEY
 		if (pthread_detach(handle_) == 0) {
 			joinable_ = false;
 			handle_ = pthread_t{};
+#if POLYMARKET_USE_PTHREAD_EXIT_KEY
+			exited_.reset();
+#endif
 		}
 #else
 		try {
@@ -199,6 +232,72 @@ private:
 
 	pthread_t handle_{};
 	bool joinable_{false};
+#elif POLYMARKET_USE_PTHREAD_EXIT_KEY
+	struct StartData {
+		std::function<void()> fn;
+		std::shared_ptr<std::atomic<bool>> exited;
+	};
+
+	struct ExitKey {
+		pthread_key_t key{};
+		bool valid{false};
+	};
+
+	static ExitKey exit_key() noexcept {
+		static const ExitKey created = []() noexcept {
+			ExitKey result{};
+			result.valid = pthread_key_create(&result.key, &WorkerThread::on_thread_exit) == 0;
+			return result;
+		}();
+		return created;
+	}
+
+	static void on_thread_exit(void* arg) noexcept {
+		const std::unique_ptr<std::shared_ptr<std::atomic<bool>>> slot(
+			static_cast<std::shared_ptr<std::atomic<bool>>*>(arg));
+		if (slot && *slot) {
+			(*slot)->store(true, std::memory_order_release);
+		}
+	}
+
+	static void* start_routine(void* arg) noexcept {
+		std::unique_ptr<StartData> data(static_cast<StartData*>(arg));
+		std::shared_ptr<std::atomic<bool>> exited = std::move(data->exited);
+		bool key_registered = false;
+		const ExitKey key = exit_key();
+		if (key.valid && exited) {
+			std::unique_ptr<std::shared_ptr<std::atomic<bool>>> slot(
+				new (std::nothrow) std::shared_ptr<std::atomic<bool>>(exited));
+			if (slot && pthread_setspecific(key.key, slot.get()) == 0) {
+				const std::shared_ptr<std::atomic<bool>>* const transferred = slot.release();
+				(void)transferred;
+				key_registered = true;
+			}
+		}
+		std::function<void()> fn = std::move(data->fn);
+		data.reset();
+		try {
+			fn();
+		} catch (...) {
+			std::terminate();
+		}
+		if (!key_registered && exited) {
+			exited->store(true, std::memory_order_release);
+		}
+		return nullptr;
+	}
+
+	void move_from(WorkerThread&& other) noexcept {
+		handle_ = other.handle_;
+		joinable_ = other.joinable_;
+		exited_ = std::move(other.exited_);
+		other.handle_ = pthread_t{};
+		other.joinable_ = false;
+	}
+
+	pthread_t handle_{};
+	bool joinable_{false};
+	std::shared_ptr<std::atomic<bool>> exited_;
 #else
 	void move_from(WorkerThread&& other) noexcept { thread_ = std::move(other.thread_); }
 
@@ -209,22 +308,37 @@ private:
 class RetiredThreads {
 public:
 	static std::shared_ptr<RetiredThreads> shared() {
-		struct Holder {
-			std::shared_ptr<RetiredThreads> value{std::make_shared<RetiredThreads>()};
-			~Holder() noexcept {
-				try {
-					if (value) {
-						(void)value->reap(true);
-					}
-				} catch (...) { // NOLINT(bugprone-empty-catch): process exit cleanup
-				}
-			}
+		struct State {
+			std::mutex mutex;
+			std::shared_ptr<RetiredThreads> pool;
+			bool exiting{false};
 		};
-		static Holder holder;
-		return holder.value;
+		static State* const state = []() {
+			State* const created = new State{};
+			created->pool = std::make_shared<RetiredThreads>();
+			static struct ExitGuard {
+				State* target;
+				~ExitGuard() noexcept {
+					std::shared_ptr<RetiredThreads> pool;
+					{
+						const std::lock_guard lock(target->mutex);
+						target->exiting = true;
+						pool = std::move(target->pool);
+					}
+					try {
+						if (pool) {
+							(void)pool->reap(true);
+						}
+					} catch (...) { // NOLINT(bugprone-empty-catch): process exit cleanup
+					}
+				}
+			} exit_guard{created};
+			(void)exit_guard;
+			return created;
+		}();
+		const std::lock_guard lock(state->mutex);
+		return state->exiting ? std::shared_ptr<RetiredThreads>{} : state->pool;
 	}
-
-	static RetiredThreads& instance() { return *shared(); }
 
 	RetiredThreads() = default;
 	RetiredThreads(const RetiredThreads&) = delete;
@@ -239,29 +353,19 @@ public:
 
 	// Never block joining on the calling thread or spawn a background reaper.
 	void adopt(WorkerThread thread) noexcept {
-		if (!thread.joinable()) {
-			return;
-		}
-		if (thread.try_join()) {
-			return;
-		}
+		const bool incoming_reaped = !thread.joinable() || thread.try_reap();
 		try {
 			const std::lock_guard lock(mutex_);
 			if (exiting_) {
-				thread.detach();
+				if (!incoming_reaped) {
+					thread.detach();
+				}
 				return;
 			}
-			std::size_t kept = 0;
-			for (std::size_t i = 0; i < threads_.size(); ++i) {
-				if (!threads_[i].try_join()) {
-					if (kept != i) {
-						threads_[kept] = std::move(threads_[i]);
-					}
-					++kept;
-				}
+			sweep_locked();
+			if (!incoming_reaped) {
+				threads_.push_back(std::move(thread));
 			}
-			threads_.resize(kept);
-			threads_.push_back(std::move(thread));
 		} catch (...) { // NOLINT(bugprone-empty-catch): detach rather than terminate on OOM
 			if (thread.joinable()) {
 				thread.detach();
@@ -282,19 +386,7 @@ public:
 					}
 					batch.swap(threads_);
 				} else {
-					std::size_t kept = 0;
-					for (std::size_t i = 0; i < threads_.size(); ++i) {
-						if (threads_[i].try_join()) {
-							joined_any = true;
-						} else {
-							if (kept != i) {
-								threads_[kept] = std::move(threads_[i]);
-							}
-							++kept;
-						}
-					}
-					threads_.resize(kept);
-					return joined_any;
+					return sweep_locked();
 				}
 			}
 			for (WorkerThread& worker : batch) {
@@ -316,6 +408,23 @@ public:
 	}
 
 private:
+	bool sweep_locked() {
+		bool joined_any = false;
+		std::size_t kept = 0;
+		for (std::size_t i = 0; i < threads_.size(); ++i) {
+			if (threads_[i].try_reap()) {
+				joined_any = true;
+			} else {
+				if (kept != i) {
+					threads_[kept] = std::move(threads_[i]);
+				}
+				++kept;
+			}
+		}
+		threads_.resize(kept);
+		return joined_any;
+	}
+
 	std::mutex mutex_;
 	std::vector<WorkerThread> threads_;
 	bool exiting_{false};
@@ -390,6 +499,9 @@ struct WsRuntime {
 		// Initialize the pool after OpenSSL so its exit handler joins workers first.
 		(void)keep_tls_initialized();
 		const std::shared_ptr<RetiredThreads> pool = RetiredThreads::shared();
+		if (pool) {
+			(void)pool->reap(false);
+		}
 		const std::shared_ptr<std::latch> ready = std::make_shared<std::latch>(1);
 		lws_context* const active = context;
 		timer_.owner = this;
