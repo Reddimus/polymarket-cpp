@@ -205,7 +205,10 @@ TEST_CASE("Gamma API client decodes typed events, markets, series, tags, sports,
 
 	polymarket::gamma::Client client(server.origin());
 
-	const auto evs = client.events({.active = true, .limit = 1});
+	polymarket::gamma::EventFilter event_filter;
+	event_filter.active = true;
+	event_filter.limit = 1;
+	const auto evs = client.events(event_filter);
 	REQUIRE(evs);
 	REQUIRE(evs->size() == 1);
 	REQUIRE(evs->front().id == "2890");
@@ -221,7 +224,10 @@ TEST_CASE("Gamma API client decodes typed events, markets, series, tags, sports,
 	REQUIRE(ev_slug->markets.front().outcomes == std::vector<std::string>{"Yes", "No"});
 	REQUIRE(ev_slug->markets.front().clob_token_ids == std::vector<std::string>{"101", "102"});
 
-	const auto mkts = client.markets({.active = true, .limit = 1});
+	polymarket::gamma::MarketFilter market_filter;
+	market_filter.active = true;
+	market_filter.limit = 1;
+	const auto mkts = client.markets(market_filter);
 	REQUIRE(mkts);
 	REQUIRE(mkts->size() == 1);
 	REQUIRE(mkts->front().condition_id == "0xa467");
@@ -234,7 +240,9 @@ TEST_CASE("Gamma API client decodes typed events, markets, series, tags, sports,
 	REQUIRE(m_slug);
 	REQUIRE(m_slug->clob_token_ids.size() == 2);
 
-	const auto ser = client.series({.limit = 1});
+	polymarket::gamma::SeriesFilter series_filter;
+	series_filter.limit = 1;
+	const auto ser = client.series(series_filter);
 	REQUIRE(ser);
 	REQUIRE(ser->front().ticker == "nfl");
 
@@ -242,7 +250,9 @@ TEST_CASE("Gamma API client decodes typed events, markets, series, tags, sports,
 	REQUIRE(ser_t);
 	REQUIRE(ser_t->title == "NFL");
 
-	const auto tgs = client.tags({.limit = 1});
+	polymarket::gamma::TagFilter tag_filter;
+	tag_filter.limit = 1;
+	const auto tgs = client.tags(tag_filter);
 	REQUIRE(tgs);
 	REQUIRE(tgs->front().force_show);
 
@@ -327,21 +337,31 @@ TEST_CASE("Data API v2 client decodes health, positions, activity, trades, holde
 	REQUIRE(h->lag_seconds == 2);
 	REQUIRE(h->worst_mechanism == "pnl");
 
-	const auto pos = client.positions({.user = "0x1", .limit = 5});
+	polymarket::data::PositionsRequest positions;
+	positions.user = "0x1";
+	positions.limit = 5;
+	const auto pos = client.positions(positions);
 	REQUIRE(pos);
 	REQUIRE(pos->size() == 1);
 	REQUIRE(pos->front().current_size == 10.0);
 
-	const auto closed = client.closed_positions({.user = "0x1", .limit = 5});
+	polymarket::data::ClosedPositionsRequest closed_positions;
+	closed_positions.user = "0x1";
+	closed_positions.limit = 5;
+	const auto closed = client.closed_positions(closed_positions);
 	REQUIRE(closed);
 	REQUIRE(closed->size() == 1);
 	REQUIRE(closed->front().realized_pnl == 12.5);
 
-	const auto act = client.activity({.user = "0x1"});
+	polymarket::data::ActivityRequest activity;
+	activity.user = "0x1";
+	const auto act = client.activity(activity);
 	REQUIRE(act);
 	REQUIRE(act->front().type == "REDEEM");
 
-	const auto tr = client.trades({.limit = 1});
+	polymarket::data::TradesRequest trades;
+	trades.limit = 1;
+	const auto tr = client.trades(trades);
 	REQUIRE(tr);
 	REQUIRE(tr->front().side == "BUY");
 
@@ -349,7 +369,9 @@ TEST_CASE("Data API v2 client decodes health, positions, activity, trades, holde
 	REQUIRE(hold);
 	REQUIRE(hold->front().holders.front().name == "alice");
 
-	const auto val = client.value({.user = "0x1"});
+	polymarket::data::ValueRequest value;
+	value.user = "0x1";
+	const auto val = client.value(value);
 	REQUIRE(val);
 	REQUIRE(val->value == 1234.56);
 
@@ -362,7 +384,9 @@ TEST_CASE("Data API v2 client decodes health, positions, activity, trades, holde
 	REQUIRE(lv->total == 9876.5);
 	REQUIRE(lv->conditions.size() == 1);
 
-	const auto lb = client.leaderboard({.limit = 1});
+	polymarket::data::LeaderboardRequest leaderboard;
+	leaderboard.limit = 1;
+	const auto lb = client.leaderboard(leaderboard);
 	REQUIRE(lb);
 	REQUIRE(lb->front().rank == 1);
 	REQUIRE(lb->front().user_name == "trader1");
@@ -375,7 +399,7 @@ TEST_CASE("Data API v2 client decodes health, positions, activity, trades, holde
 			return {200, "{}"};
 		});
 	polymarket::data::Client array_client(array_server.origin());
-	const auto arr_val = array_client.value({.user = "0x1"});
+	const auto arr_val = array_client.value(value);
 	REQUIRE(arr_val);
 	REQUIRE(arr_val->value == 123.45);
 	REQUIRE_FALSE(array_client.health());
@@ -386,6 +410,34 @@ TEST_CASE("Data API v2 client decodes health, positions, activity, trades, holde
 	REQUIRE(client.get_activity("0x1"));
 	REQUIRE(client.get_trades());
 	REQUIRE(client.get_leaderboard());
+}
+
+TEST_CASE("Polymarket US get_markets encodes every filter without recursing",
+		  "[http][us][regression]") {
+	RouterServer server(
+		[](const std::string&, const std::string&) { return std::pair{200, R"({"markets":[]})"}; });
+	polymarket::us::Client client(server.origin(), server.origin());
+
+	// Both boolean values used to recurse through the bool overload of append_query.
+	polymarket::us::MarketFilter f;
+	f.event_id = "evt-1";
+	f.active = true;
+	f.closed = false;
+	f.tag_id = 38;
+	f.end_date_min = "2026-05-01T00:00:00Z";
+	f.end_date_max = "2026-12-31T00:00:00Z";
+	f.limit = 200;
+	f.offset = 0;
+	f.cursor = "abc";
+
+	const auto result = client.get_markets(f);
+	REQUIRE(result);
+	REQUIRE(*result == R"({"markets":[]})");
+	REQUIRE(server.targets() ==
+			std::vector<std::string>{
+				"/v1/markets?eventId=evt-1&active=true&closed=false&tagIds=38"
+				"&endDateMin=2026-05-01T00%3A00%3A00Z&endDateMax=2026-12-31T00%3A00%3A00Z"
+				"&limit=200&offset=0&cursor=abc"});
 }
 
 TEST_CASE("Polymarket US client decodes typed markets, events, orderbook, account, and orders",
@@ -440,13 +492,17 @@ TEST_CASE("Polymarket US client decodes typed markets, events, orderbook, accoun
 	REQUIRE(health);
 	REQUIRE(health->status == "ok");
 
-	const auto markets = client.get_markets_typed({.limit = 1});
+	polymarket::us::MarketFilter market_filter;
+	market_filter.limit = 1;
+	const auto markets = client.get_markets_typed(market_filter);
 	REQUIRE(markets);
 	REQUIRE(markets->size() == 1);
 	REQUIRE(markets->front().slug == "slug-1");
 	REQUIRE(markets->front().market_sides.size() == 1);
 
-	const auto events = client.get_events_typed({.limit = 1});
+	polymarket::us::EventFilter event_filter;
+	event_filter.limit = 1;
+	const auto events = client.get_events_typed(event_filter);
 	REQUIRE(events);
 	REQUIRE(events->front().title == "MLS Cup");
 

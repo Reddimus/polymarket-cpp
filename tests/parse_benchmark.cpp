@@ -44,6 +44,7 @@
 #include <glaze/glaze.hpp>
 #include <glaze/json/generic.hpp>
 #include <string>
+#include <string_view>
 
 #include "polymarket/core/types.hpp"
 
@@ -162,18 +163,19 @@ std::size_t parse_one(const std::string& payload, std::string& err_out) {
 
 int main(int argc, char** argv) {
 	const std::string payload = make_payload();
-	constexpr int kIterations = 1000;
+	const bool timed = !(argc == 2 && std::string_view(argv[1]) == "--no-timing");
+	const int iterations = timed ? 1000 : 10;
 	constexpr std::size_t kExpectedLevelsPerParse = 400; // 200 bids + 200 asks
 
 	// Warmup — let the allocator and CPU settle.
-	for (int i = 0; i < 50; ++i) {
+	for (int i = 0; timed && i < 50; ++i) {
 		std::string warm_err;
 		(void)parse_one(payload, warm_err);
 	}
 
 	std::chrono::nanoseconds glaze_total{0};
 	std::size_t checksum = 0;
-	for (int i = 0; i < kIterations; ++i) {
+	for (int i = 0; i < iterations; ++i) {
 		std::string err;
 		std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
 		std::size_t levels = parse_one(payload, err);
@@ -186,22 +188,22 @@ int main(int argc, char** argv) {
 		checksum += levels;
 	}
 
-	if (checksum != kExpectedLevelsPerParse * kIterations) {
+	if (checksum != kExpectedLevelsPerParse * iterations) {
 		std::fprintf(stderr, "checksum mismatch: got=%zu (expected %zu)\n", checksum,
-					 kExpectedLevelsPerParse * kIterations);
+					 kExpectedLevelsPerParse * iterations);
 		return 1;
 	}
 
 	const double glaze_ms = glaze_total.count() / 1e6;
-	const double us_per_op = (glaze_total.count() / 1e3) / kIterations;
+	const double us_per_op = (glaze_total.count() / 1e3) / iterations;
 
 	std::printf("parse_benchmark: payload=%zuB iters=%d levels=%zu/parse\n", payload.size(),
-				kIterations, kExpectedLevelsPerParse);
+				iterations, kExpectedLevelsPerParse);
 	std::printf("  glaze: %8.3f ms total  (%8.3f us/op)\n", glaze_ms, us_per_op);
 
 	// Coarse optimized-build regression cap; Debug/sanitizer runs skip timing.
 	constexpr double kMaxUsPerOp = 1000.0;
-	if (!(argc == 2 && std::string_view(argv[1]) == "--no-timing") && us_per_op > kMaxUsPerOp) {
+	if (timed && us_per_op > kMaxUsPerOp) {
 		std::fprintf(stderr, "REGRESSION: %.3f us/op exceeds cap of %.0f us/op\n", us_per_op,
 					 kMaxUsPerOp);
 		return 1;

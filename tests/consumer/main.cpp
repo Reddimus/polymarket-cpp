@@ -50,12 +50,17 @@ int main(int argc, char**) {
 		return 9;
 
 	if (argc > 1) {
-		const auto us_markets = us_client.get_markets_typed({.limit = 1});
+		polymarket::us::MarketFilter us_filter;
+		us_filter.limit = 1;
+		const auto us_markets = us_client.get_markets_typed(us_filter);
 		if (!us_markets) {
 			std::cerr << us_markets.error().message() << '\n';
 			return 4;
 		}
-		const auto gamma_markets = gamma.markets({.active = true, .limit = 1});
+		polymarket::gamma::MarketFilter gamma_filter;
+		gamma_filter.active = true;
+		gamma_filter.limit = 1;
+		const auto gamma_markets = gamma.markets(gamma_filter);
 		if (!gamma_markets) {
 			std::cerr << gamma_markets.error().message() << '\n';
 			return 10;

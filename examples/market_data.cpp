@@ -25,7 +25,10 @@ int main() {
 	}
 
 	gamma::Client gamma;
-	if (const Result<std::vector<gamma::Market>> mkts = gamma.markets({.active = true, .limit = 1});
+	gamma::MarketFilter filter;
+	filter.active = true;
+	filter.limit = 1;
+	if (const Result<std::vector<gamma::Market>> mkts = gamma.markets(filter);
 		mkts && !mkts->empty()) {
 		const gamma::Market& m = mkts->front();
 		std::cout << "Top active Gamma market: " << m.question << "\n";
@@ -34,7 +37,8 @@ int main() {
 			if (const Result<MidpointResponse> mid = client.midpoint({.token_id = token_id})) {
 				std::cout << "  CLOB midpoint: " << mid->mid.to_string() << "\n";
 			}
-			if (const Result<OrderBookResponse> book = client.order_book({.token_id = token_id})) {
+			if (const Result<OrderBookResponse> book =
+					client.order_book({.token_id = token_id, .side = {}})) {
 				std::cout << "  CLOB book levels: " << book->bids.size() << " bids, "
 						  << book->asks.size() << " asks\n";
 			}

@@ -216,8 +216,8 @@ TEST_CASE("polymarket-us-cli get_order requires order_id", "[us_cli][get_order][
 #ifdef POLYMARKET_US_CLI_PATH
 TEST_CASE("CLI invalid optional order values fail before network", "[us_cli][validation]") {
 	const std::filesystem::path credentials = make_synthetic_creds_file();
-	for (const std::string& invalid : {R"("post_only":"true")", R"("expiration":1e30)",
-									   R"("expiration":1.5)", R"("manual_order_indicator":123)"}) {
+	for (const std::string invalid : {R"("post_only":"true")", R"("expiration":1e30)",
+									  R"("expiration":1.5)", R"("manual_order_indicator":123)"}) {
 		const std::string input =
 			R"({"command":"place_order","params":{"market_id":"fixture","side":"buy","type":"limit","price":"0.5","size":"1",)" +
 			invalid + "}}";

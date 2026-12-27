@@ -72,14 +72,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if header[0] & 15 == 8:
                     break
                 if data.startswith(b"{"):
-                    self.server.subscriptions.append(json.loads(data))
+                    item = json.loads(data)
+                    self.server.subscriptions.append(item)
+                    # Acknowledge the final queued frame only after recording it.
+                    if "subscribe" in item or item.get("operation") == "unsubscribe":
+                        self.connection.sendall(frame(1, b'{"event_type":"subscriptions_received"}'))
         except (BrokenPipeError, ConnectionResetError, socket.timeout):
             pass
         self.close_connection = True
 
 
 server = Server(("127.0.0.1", 0), Handler)
-worker = threading.Thread(target=server.serve_forever, daemon=True)
+worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
 worker.start()
 try:
     for kind in ["us", "clob"]:
