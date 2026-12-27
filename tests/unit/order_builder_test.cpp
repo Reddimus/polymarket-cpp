@@ -264,7 +264,7 @@ TEST_CASE("CLOB V2 and Exchange V3 OrderBuilder options and validation", "[clob]
 		REQUIRE(v1_res.error().code() == ErrorCode::ValidationError);
 	}
 
-	SECTION("TickSize::TenThousandth bounds, zero-amount truncation, and FOK/FAK post_only") {
+	SECTION("Price and amount bounds and GTD expiration") {
 		auto fine_builder = LimitOrderBuilder::create(signer, signer, SignatureType::EOA,
 													  TickSize::TenThousandth, 0, false);
 		fine_builder.token_id(token_id).side(Side::Buy);
@@ -278,13 +278,59 @@ TEST_CASE("CLOB V2 and Exchange V3 OrderBuilder options and validation", "[clob]
 		fine_builder.price(Decimal("0.001")).size(Decimal("0.000001"));
 		REQUIRE_FALSE(fine_builder.build());
 
-		// post_only rejected for FOK and FAK
-		auto fok_post_only = LimitOrderBuilder::create(signer, signer, SignatureType::EOA,
-													   TickSize::Hundredth, 0, false);
-		fok_post_only.token_id(token_id).side(Side::Buy).order_type(OrderType::FOK).post_only(true);
-		fok_post_only.price(Decimal("0.50")).size(Decimal("10"));
-		REQUIRE_FALSE(fok_post_only.build_v2());
-		fok_post_only.order_type(OrderType::FAK);
-		REQUIRE_FALSE(fok_post_only.build());
+		// Off-tick limit prices are rejected for both order versions
+		LimitOrderBuilder off_tick = LimitOrderBuilder::create(signer, signer, SignatureType::EOA,
+															   TickSize::Hundredth, 0, false);
+		off_tick.token_id(token_id).side(Side::Buy);
+		off_tick.price(Decimal("0.505")).size(Decimal("10"));
+		REQUIRE_FALSE(off_tick.build());
+		REQUIRE_FALSE(off_tick.build_v2());
+
+		// GTD requires positive expiration in V2/V3
+		LimitOrderBuilder gtd = LimitOrderBuilder::create(signer, signer, SignatureType::EOA,
+														  TickSize::Hundredth, 0, false);
+		gtd.token_id(token_id).side(Side::Buy).order_type(OrderType::GTD);
+		gtd.price(Decimal("0.50")).size(Decimal("10"));
+		REQUIRE_FALSE(gtd.build_v2());
+		gtd.expiration(1'700'003'600LL);
+		REQUIRE(gtd.build_v2());
+	}
+
+	SECTION("Market orders preserve expiration and only GTC and GTD limits can be post-only") {
+		constexpr Timestamp expiration = 2'000'003'600LL;
+		MarketOrderBuilder market = MarketOrderBuilder::create(signer, signer, SignatureType::EOA,
+															   TickSize::Hundredth, 0, false);
+		market.token_id(token_id).side(Side::Buy).expiration(expiration);
+		market.amount_usdc(Decimal("10"));
+		market.post_only(true);
+		CHECK_FALSE(market.build());
+		CHECK_FALSE(market.build_v2());
+
+		LimitOrderBuilder limit = LimitOrderBuilder::create(signer, signer, SignatureType::EOA,
+															TickSize::Hundredth, 0, false);
+		limit.token_id(token_id).side(Side::Buy).expiration(expiration).post_only(true);
+		limit.price(Decimal("0.50")).size(Decimal("10"));
+
+		for (const OrderType type :
+			 {OrderType::FOK, OrderType::FAK, OrderType::GTC, OrderType::GTD}) {
+			CAPTURE(type);
+			market.order_type(type).post_only(true);
+			CHECK_FALSE(market.build());
+			CHECK_FALSE(market.build_v2());
+			market.post_only(false);
+			const Result<SignableOrder> v1 = market.build();
+			const Result<SignableOrderV2> v2 = market.build_v2();
+			REQUIRE(v1);
+			REQUIRE(v2);
+			CHECK(v1->post_only == false);
+			CHECK(v2->post_only == false);
+			CHECK(v1->order.expiration == uint256_t::from_uint64(expiration));
+			CHECK(v2->order.expiration == uint256_t::from_uint64(expiration));
+
+			limit.order_type(type);
+			const bool allowed = type == OrderType::GTC || type == OrderType::GTD;
+			CHECK(limit.build().has_value() == allowed);
+			CHECK(limit.build_v2().has_value() == allowed);
+		}
 	}
 }

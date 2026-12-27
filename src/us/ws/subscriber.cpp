@@ -11,6 +11,8 @@
 #include <iostream>
 #include <libwebsockets.h>
 #include <mutex>
+#include <openssl/crypto.h>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -39,15 +41,24 @@ std::string now_unix_ms() {
 	return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
 }
 
-/// Build a subscribe frame for the given subscription type. Hand-rolled
-/// JSON is fine here — flat shape, escape-free strings (slugs are
-/// kebab-case ASCII, subscription_type is a fixed enum literal).
+void cleanse_string(std::string& value) noexcept {
+	if (!value.empty()) {
+		OPENSSL_cleanse(value.data(), value.size());
+		value.clear();
+	}
+}
+
+/// Build a subscribe frame with JSON-escaped fields.
 std::string build_subscribe_frame(std::string_view subscription_type,
 								  const std::vector<std::string>& slugs,
 								  std::string_view request_id) {
+	std::string encoded_request_id;
+	std::string encoded_subscription_type;
+	(void)glz::write_json(request_id, encoded_request_id);
+	(void)glz::write_json(subscription_type, encoded_subscription_type);
 	std::ostringstream o;
-	o << R"({"subscribe":{"requestId":")" << request_id << R"(","subscriptionType":")"
-	  << subscription_type << R"(","marketSlugs":[)";
+	o << R"({"subscribe":{"requestId":)" << encoded_request_id << R"(,"subscriptionType":)"
+	  << encoded_subscription_type << R"(,"marketSlugs":[)";
 	for (std::size_t i = 0; i < slugs.size(); ++i) {
 		if (i)
 			o << ',';
@@ -72,7 +83,7 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 struct Subscriber::Impl : detail::WsRuntime {
 	SubscriberConfig cfg;
 	std::string receive_buffer;
-	crypto::Ed25519PrivateKey signing_key;
+	std::optional<crypto::Ed25519PrivateKey> signing_key;
 
 	// Pre-computed handshake auth headers — the upgrade fires once at
 	// connect time and we hand these to libwebsockets.
@@ -90,12 +101,22 @@ struct Subscriber::Impl : detail::WsRuntime {
 	detail::CallbackSlot<void(std::string_view)> message_cb;
 	detail::CallbackSlot<void(bool)> state_cb;
 
-	// signing_key is set in configure(); this placeholder is a 32-byte
-	// zero seed (a valid Ed25519 seed shape — the resulting key is
-	// never used because configure() replaces it before connect()).
-	Impl()
-		: signing_key(
-			  crypto::Ed25519PrivateKey::from_seed(std::array<std::uint8_t, 32>{}).value()) {}
+	Impl() = default;
+	~Impl() {
+		cleanse_send_queue();
+		cleanse_string(cfg.secret_key);
+		cleanse_string(auth_sig);
+		cleanse_string(auth_ts);
+	}
+
+	void cleanse_send_queue() noexcept {
+		for (std::string& frame : send_queue) {
+			cleanse_string(frame);
+		}
+		send_queue.clear();
+	}
+
+	void retire() { WsRuntime::retire(state_cb, message_cb); }
 
 	void enqueue(std::string frame) {
 		{
@@ -108,9 +129,12 @@ struct Subscriber::Impl : detail::WsRuntime {
 	/// Compute fresh handshake-time auth (called on every connect so
 	/// the timestamp stays inside Polymarket's ±30 s tolerance window).
 	Result<void> refresh_auth() {
+		if (!signing_key.has_value()) {
+			return std::unexpected(Error::validation("call configure() before connect()"));
+		}
 		auth_ts = now_unix_ms();
 		const std::string msg = canonical_message(auth_ts, "GET", "/v1/ws/markets");
-		auto sig = signing_key.sign(msg);
+		const Result<crypto::Ed25519Signature> sig = signing_key->sign(msg);
 		if (!sig.has_value())
 			return std::unexpected(sig.error());
 		auth_sig = crypto::base64_encode(std::span<const std::uint8_t>{sig->data(), sig->size()});
@@ -146,6 +170,8 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 			}
 
 			case LWS_CALLBACK_CLIENT_ESTABLISHED: {
+				if (impl->should_stop.load(std::memory_order_acquire))
+					return -1;
 				impl->connected.store(true, std::memory_order_release);
 				if (impl->state_cb)
 					impl->state_cb(true);
@@ -153,6 +179,8 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 			}
 
 			case LWS_CALLBACK_CLIENT_RECEIVE: {
+				if (impl->should_stop.load(std::memory_order_acquire))
+					return -1;
 				if (in && len) {
 					if (len > kMaxFrameSize - impl->receive_buffer.size())
 						return -1;
@@ -166,7 +194,13 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 			}
 
 			case LWS_CALLBACK_CLIENT_WRITEABLE: {
+				if (impl->should_stop.load(std::memory_order_acquire))
+					return -1;
 				std::string frame;
+				struct FrameGuard {
+					std::string& value;
+					~FrameGuard() noexcept { cleanse_string(value); }
+				} frame_guard{frame};
 				{
 					std::lock_guard<std::mutex> g(impl->send_mutex);
 					if (impl->send_queue.empty())
@@ -176,6 +210,13 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 				}
 				// libwebsockets requires LWS_PRE bytes of pre-padding for headers.
 				std::vector<unsigned char> buf(LWS_PRE + frame.size());
+				struct BufferGuard {
+					std::vector<unsigned char>& bytes;
+					~BufferGuard() noexcept {
+						if (!bytes.empty())
+							OPENSSL_cleanse(bytes.data(), bytes.size());
+					}
+				} buf_guard{buf};
 				std::memcpy(buf.data() + LWS_PRE, frame.data(), frame.size());
 				int written = lws_write(wsi, buf.data() + LWS_PRE, frame.size(), LWS_WRITE_TEXT);
 				if (written < 0 || static_cast<std::size_t>(written) != frame.size()) {
@@ -226,18 +267,30 @@ static const struct lws_protocols kProtocols[] = {
 
 Subscriber::Subscriber() : impl_(std::make_shared<Impl>()) {}
 Subscriber::~Subscriber() {
-	disconnect();
+	if (impl_)
+		impl_->retire();
 }
 Subscriber::Subscriber(Subscriber&&) noexcept = default;
 Subscriber& Subscriber::operator=(Subscriber&& other) noexcept {
 	if (this != &other) {
-		disconnect();
-		impl_ = std::move(other.impl_);
+		std::shared_ptr<Impl> incoming = std::move(other.impl_);
+		if (impl_)
+			impl_->retire();
+		impl_ = std::move(incoming);
 	}
 	return *this;
 }
 
 Result<void> Subscriber::configure(SubscriberConfig cfg) {
+	struct SecretGuard {
+		std::string& value;
+		~SecretGuard() {
+			if (!value.empty()) {
+				OPENSSL_cleanse(value.data(), value.size());
+				value.clear();
+			}
+		}
+	} secret_guard{cfg.secret_key};
 	if (!impl_ || impl_->worker_running.load(std::memory_order_acquire))
 		return std::unexpected(Error::validation("Configure requires an idle client"));
 	if (cfg.key_id.empty() || cfg.host.empty() || cfg.port < 1 || cfg.port > 65535 ||
@@ -245,20 +298,28 @@ Result<void> Subscriber::configure(SubscriberConfig cfg) {
 		cfg.host.find_first_of(std::string_view{" \t\r\n\0", 5}) != std::string::npos)
 		return std::unexpected(Error::validation("Invalid WebSocket key, host, or port"));
 	// Decode + validate the secret (same path as REST Client).
-	auto decoded = crypto::base64_decode(cfg.secret_key);
+	Result<std::vector<std::uint8_t>> decoded = crypto::base64_decode(cfg.secret_key);
 	if (!decoded.has_value())
 		return std::unexpected(decoded.error());
 	if (decoded->size() != 64) {
+		const std::size_t got = decoded->size();
+		OPENSSL_cleanse(decoded->data(), decoded->size());
 		std::ostringstream m;
-		m << "Polymarket US secret must decode to 64 bytes, got " << decoded->size();
+		m << "Polymarket US secret must decode to 64 bytes, got " << got;
 		return std::unexpected(Error::validation(m.str()));
 	}
 	std::array<std::uint8_t, 32> seed{};
 	std::memcpy(seed.data(), decoded->data(), 32);
-	auto key = crypto::Ed25519PrivateKey::from_seed(seed);
+	OPENSSL_cleanse(decoded->data(), decoded->size());
+	Result<crypto::Ed25519PrivateKey> key = crypto::Ed25519PrivateKey::from_seed(seed);
+	OPENSSL_cleanse(seed.data(), seed.size());
 	if (!key.has_value())
 		return std::unexpected(key.error());
-	impl_->signing_key = std::move(*key);
+	if (!cfg.secret_key.empty()) {
+		OPENSSL_cleanse(cfg.secret_key.data(), cfg.secret_key.size());
+		cfg.secret_key.clear();
+	}
+	impl_->signing_key.emplace(std::move(*key));
 	impl_->cfg = std::move(cfg);
 	return {};
 }
@@ -275,16 +336,18 @@ Result<void> Subscriber::connect() {
 	// disconnect (e.g. 502 from the upstream) would move-assign a new
 	// std::thread over a still-joinable service thread, calling
 	// std::terminate() and crashing the process.
+	if (!state->can_connect())
+		return std::unexpected(
+			Error::network("Cannot connect during teardown or from a stream callback"));
 	state->stop();
-	if (state->worker_running.load(std::memory_order_acquire))
+	if (!state->can_connect() || state->worker_running.load(std::memory_order_acquire))
 		return std::unexpected(Error::network("Previous worker is stopping"));
 	if (!detail::keep_tls_initialized())
 		return std::unexpected(Error::network("TLS initialization failed"));
-	detail::RetiredThreads::instance().reap();
 	state->should_stop.store(false, std::memory_order_release);
 	{
 		const std::lock_guard lock(state->send_mutex);
-		state->send_queue.clear();
+		state->cleanse_send_queue();
 	}
 	state->receive_buffer.clear();
 
@@ -310,7 +373,8 @@ Result<void> Subscriber::connect() {
 	ci.path = "/v1/ws/markets";
 	ci.host = state->cfg.host.c_str();
 	ci.origin = state->cfg.host.c_str();
-	ci.protocol = kProtocols[0].name;
+	ci.protocol = nullptr;
+	ci.local_protocol_name = kProtocols[0].name;
 	ci.ssl_connection = state->cfg.use_tls ? LCCSCF_USE_SSL : 0;
 
 	state->wsi = lws_client_connect_via_info(&ci);
@@ -345,8 +409,10 @@ Result<void> Subscriber::connect() {
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
-	if (!state->connected.load(std::memory_order_acquire))
+	if (!state->connected.load(std::memory_order_acquire)) {
+		state->stop();
 		return std::unexpected(Error::network("WebSocket closed during handshake"));
+	}
 	return {};
 }
 

@@ -33,6 +33,12 @@
 #define pclose _pclose
 #define WEXITSTATUS(x) (x)
 #else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <future>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -53,7 +59,23 @@ struct CliRun {
 	std::string stdout_text;
 };
 
-CliRun run_cli(const std::string& args, const std::string& stdin_text) {
+std::string shell_path(const std::filesystem::path& path) {
+#if defined(_WIN32)
+	return '"' + path.string() + '"';
+#else
+	std::string quoted = "'";
+	for (const char ch : path.string()) {
+		if (ch == '\'')
+			quoted += "'\\''";
+		else
+			quoted += ch;
+	}
+	return quoted + "'";
+#endif
+}
+
+CliRun run_cli(const std::string& args, const std::string& stdin_text,
+			   bool capture_stderr = false) {
 	// Write stdin to a temp file, then redirect via shell.
 	const std::filesystem::path tmpdir = std::filesystem::temp_directory_path();
 	const std::filesystem::path stdin_path =
@@ -70,8 +92,12 @@ CliRun run_cli(const std::string& args, const std::string& stdin_text) {
 #else
 	constexpr const char* kNullDevice = "/dev/null";
 #endif
-	std::string cmd =
-		std::string(kCliPath) + " " + args + " < " + stdin_path.string() + " 2>" + kNullDevice;
+	std::string cmd = shell_path(kCliPath) + " " + args + " < " + shell_path(stdin_path) + " 2>" +
+					  (capture_stderr ? "&1" : kNullDevice);
+#if defined(_WIN32)
+	// cmd /c removes the outer pair of quotes before processing redirections.
+	cmd = '"' + cmd + '"';
+#endif
 	FILE* p = ::popen(cmd.c_str(), "r");
 	REQUIRE(p != nullptr);
 	std::ostringstream out;
@@ -131,8 +157,8 @@ TEST_CASE("polymarket-us-cli rejects nonexistent credentials path", "[us_cli][cr
 }
 
 TEST_CASE("polymarket-us-cli rejects empty stdin", "[us_cli][protocol]") {
-	const auto creds = make_synthetic_creds_file();
-	CliRun r = run_cli("--credentials " + creds.string(), "");
+	const std::filesystem::path creds = make_synthetic_creds_file();
+	CliRun r = run_cli("--credentials " + shell_path(creds), "");
 	std::filesystem::remove(creds);
 	// 5 because empty-stdin classifies as bad_request → exit 5.
 	REQUIRE((r.exit_code == 3 || r.exit_code == 5));
@@ -140,17 +166,17 @@ TEST_CASE("polymarket-us-cli rejects empty stdin", "[us_cli][protocol]") {
 }
 
 TEST_CASE("polymarket-us-cli rejects malformed stdin JSON", "[us_cli][protocol]") {
-	const auto creds = make_synthetic_creds_file();
-	CliRun r = run_cli("--credentials " + creds.string(), "{not json}");
+	const std::filesystem::path creds = make_synthetic_creds_file();
+	CliRun r = run_cli("--credentials " + shell_path(creds), "{not json}");
 	std::filesystem::remove(creds);
 	REQUIRE(r.exit_code == 5); // bad_request mapped to 5
 	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("stdin JSON parse"));
 }
 
 TEST_CASE("polymarket-us-cli rejects unknown command", "[us_cli][protocol]") {
-	const auto creds = make_synthetic_creds_file();
-	CliRun r =
-		run_cli("--credentials " + creds.string(), R"({"command":"this_command_does_not_exist"})");
+	const std::filesystem::path creds = make_synthetic_creds_file();
+	CliRun r = run_cli("--credentials " + shell_path(creds),
+					   R"({"command":"this_command_does_not_exist"})");
 	std::filesystem::remove(creds);
 	REQUIRE(r.exit_code == 5);
 	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("unknown command"));
@@ -159,10 +185,10 @@ TEST_CASE("polymarket-us-cli rejects unknown command", "[us_cli][protocol]") {
 TEST_CASE("polymarket-us-cli place_order requires market_id, side, type, "
 		  "price, size",
 		  "[us_cli][place_order][validation]") {
-	const auto creds = make_synthetic_creds_file();
+	const std::filesystem::path creds = make_synthetic_creds_file();
 	// Missing every required param except command.
 	CliRun r =
-		run_cli("--credentials " + creds.string(), R"({"command":"place_order","params":{}})");
+		run_cli("--credentials " + shell_path(creds), R"({"command":"place_order","params":{}})");
 	std::filesystem::remove(creds);
 	REQUIRE(r.exit_code == 5);
 	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("place_order params"));
@@ -170,17 +196,18 @@ TEST_CASE("polymarket-us-cli place_order requires market_id, side, type, "
 
 TEST_CASE("polymarket-us-cli cancel_order requires order_id",
 		  "[us_cli][cancel_order][validation]") {
-	const auto creds = make_synthetic_creds_file();
+	const std::filesystem::path creds = make_synthetic_creds_file();
 	CliRun r =
-		run_cli("--credentials " + creds.string(), R"({"command":"cancel_order","params":{}})");
+		run_cli("--credentials " + shell_path(creds), R"({"command":"cancel_order","params":{}})");
 	std::filesystem::remove(creds);
 	REQUIRE(r.exit_code == 5);
 	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("order_id"));
 }
 
 TEST_CASE("polymarket-us-cli get_order requires order_id", "[us_cli][get_order][validation]") {
-	const auto creds = make_synthetic_creds_file();
-	CliRun r = run_cli("--credentials " + creds.string(), R"({"command":"get_order","params":{}})");
+	const std::filesystem::path creds = make_synthetic_creds_file();
+	CliRun r =
+		run_cli("--credentials " + shell_path(creds), R"({"command":"get_order","params":{}})");
 	std::filesystem::remove(creds);
 	REQUIRE(r.exit_code == 5);
 	REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring("order_id"));
@@ -188,14 +215,15 @@ TEST_CASE("polymarket-us-cli get_order requires order_id", "[us_cli][get_order][
 
 #ifdef POLYMARKET_US_CLI_PATH
 TEST_CASE("CLI invalid optional order values fail before network", "[us_cli][validation]") {
-	const auto credentials = make_synthetic_creds_file();
+	const std::filesystem::path credentials = make_synthetic_creds_file();
 	for (const std::string& invalid : {R"("post_only":"true")", R"("expiration":1e30)",
 									   R"("expiration":1.5)", R"("manual_order_indicator":123)"}) {
 		const std::string input =
 			R"({"command":"place_order","params":{"market_id":"fixture","side":"buy","type":"limit","price":"0.5","size":"1",)" +
 			invalid + "}}";
-		const CliRun result = run_cli(
-			"--credentials " + credentials.string() + " --api-base-url http://127.0.0.1:1", input);
+		const CliRun result = run_cli("--credentials " + shell_path(credentials) +
+										  " --api-base-url http://127.0.0.1:1",
+									  input);
 		REQUIRE(result.exit_code == 5);
 		REQUIRE_THAT(result.stdout_text, Catch::Matchers::ContainsSubstring("bad_request"));
 	}
@@ -206,12 +234,13 @@ TEST_CASE("CLI invalid optional order values fail before network", "[us_cli][val
 TEST_CASE("polymarket-us-cli accepts line credentials with editor endings", "[us_cli][creds]") {
 	const std::string secret = std::string(86, 'A') + "==";
 	for (const std::string ending : {"\n", "\r\n", "\t\r\n"}) {
-		const auto path = make_synthetic_creds_file();
+		const std::filesystem::path path = make_synthetic_creds_file();
 		{
 			std::ofstream output(path, std::ios::binary | std::ios::trunc);
 			output << "fixture:" << secret << ending;
 		}
-		const CliRun result = run_cli("--credentials " + path.string(), R"({"command":"unknown"})");
+		const CliRun result =
+			run_cli("--credentials " + shell_path(path), R"({"command":"unknown"})");
 		std::filesystem::remove(path);
 		REQUIRE(result.exit_code == 5);
 		REQUIRE_THAT(result.stdout_text, Catch::Matchers::ContainsSubstring("unknown command"));
@@ -221,7 +250,7 @@ TEST_CASE("polymarket-us-cli accepts line credentials with editor endings", "[us
 TEST_CASE("polymarket-us-cli trims leading whitespace and classifies validation errors",
 		  "[us_cli][creds][validation]") {
 	// Leading whitespace + newlines around JSON credentials.
-	const auto path = make_synthetic_creds_file();
+	const std::filesystem::path path = make_synthetic_creds_file();
 	{
 		std::ifstream in(path);
 		std::ostringstream existing;
@@ -229,7 +258,7 @@ TEST_CASE("polymarket-us-cli trims leading whitespace and classifies validation 
 		std::ofstream out(path, std::ios::binary | std::ios::trunc);
 		out << "  \n\t " << existing.str() << "\n";
 	}
-	CliRun padded = run_cli("--credentials " + path.string(), R"({"command":"unknown"})");
+	CliRun padded = run_cli("--credentials " + shell_path(path), R"({"command":"unknown"})");
 	std::filesystem::remove(path);
 	REQUIRE(padded.exit_code == 5);
 	REQUIRE_THAT(padded.stdout_text, Catch::Matchers::ContainsSubstring("unknown command"));
@@ -243,3 +272,75 @@ TEST_CASE("polymarket-us-cli trims leading whitespace and classifies validation 
 	REQUIRE(traversal.exit_code == 5);
 	REQUIRE_THAT(traversal.stdout_text, Catch::Matchers::ContainsSubstring("bad_request"));
 }
+
+TEST_CASE("polymarket-us-cli does not echo credential secrets on JSON parse error",
+		  "[us_cli][creds][security][regression]") {
+	const std::string sentinel = "SENTINEL_SECRET_KEY_VALUE_DO_NOT_LEAK_98765";
+	const std::filesystem::path path = std::filesystem::temp_directory_path() /
+									   ("us_cli_test_bad_creds_" + std::to_string(::getpid()));
+	{
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		out << R"({"key_id":"k","secret_key":")" << sentinel << R"(", broken})";
+	}
+	const CliRun result = run_cli("--credentials " + shell_path(path), "", true);
+	std::filesystem::remove(path);
+	REQUIRE(result.exit_code == 2);
+	REQUIRE_THAT(result.stdout_text, Catch::Matchers::ContainsSubstring("\"code\":\"auth\""));
+	REQUIRE(result.stdout_text.find(sentinel) == std::string::npos);
+}
+
+#ifndef _WIN32
+TEST_CASE("polymarket-us-cli classifies HTTP errors by status", "[us_cli][regression]") {
+	struct HttpCase {
+		int status;
+		int exit_code;
+		const char* category;
+	};
+	for (const HttpCase& test : {HttpCase{401, 2, "auth"}, HttpCase{403, 2, "auth"},
+								 HttpCase{409, 5, "bad_request"}, HttpCase{422, 5, "bad_request"},
+								 HttpCase{429, 4, "transport"}, HttpCase{500, 4, "transport"}}) {
+		CAPTURE(test.status);
+		const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+		REQUIRE(listener >= 0);
+		REQUIRE(::fcntl(listener, F_SETFD, FD_CLOEXEC) == 0);
+		REQUIRE(::fcntl(listener, F_SETFL, O_NONBLOCK) == 0);
+		sockaddr_in addr{};
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+		REQUIRE(::listen(listener, 1) == 0);
+		socklen_t len = sizeof(addr);
+		REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+		const std::uint16_t port = ntohs(addr.sin_port);
+
+		// A CLI startup failure must not leave the server waiting for a connection.
+		std::future<void> server = std::async(std::launch::async, [listener, status = test.status] {
+			pollfd ready{listener, POLLIN, 0};
+			const int conn =
+				::poll(&ready, 1, 3000) > 0 ? ::accept(listener, nullptr, nullptr) : -1;
+			::close(listener);
+			if (conn < 0)
+				return;
+			ready = {conn, POLLIN, 0};
+			std::array<char, 1024> req{};
+			if (::poll(&ready, 1, 3000) > 0 &&
+				::recv(conn, req.data(), req.size(), MSG_DONTWAIT) > 0) {
+				const std::string body = R"({"error":"rate limit exceeded for these credentials"})";
+				const std::string reply =
+					"HTTP/1.1 " + std::to_string(status) +
+					" Error\r\nContent-Length: " + std::to_string(body.size()) +
+					"\r\nConnection: close\r\n\r\n" + body;
+				(void)::send(conn, reply.data(), reply.size(), MSG_DONTWAIT);
+			}
+			::close(conn);
+		});
+
+		const CliRun r = run_cli(
+			"--public-markets 1 --public-base-url http://127.0.0.1:" + std::to_string(port), "");
+		server.get();
+		REQUIRE(r.exit_code == test.exit_code);
+		REQUIRE_THAT(r.stdout_text, Catch::Matchers::ContainsSubstring(std::string("\"code\":\"") +
+																	   test.category + "\""));
+	}
+}
+#endif

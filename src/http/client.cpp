@@ -4,8 +4,10 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <curl/curl.h>
 #include <limits>
+#include <openssl/crypto.h>
 #include <stdexcept>
 
 namespace polymarket::http {
@@ -81,8 +83,10 @@ std::size_t write_header(char* data, std::size_t size, std::size_t count, void* 
 	out.header_bytes += length;
 	try {
 		std::string_view line(data, length);
-		if (line.starts_with("HTTP/"))
+		if (line.starts_with("HTTP/")) {
 			out.response.headers.clear();
+			return length;
+		}
 		const std::size_t colon = line.find(':');
 		if (colon != line.npos) {
 			std::string_view value = line.substr(colon + 1);
@@ -96,6 +100,37 @@ std::size_t write_header(char* data, std::size_t size, std::size_t count, void* 
 	} catch (...) {
 		return 0;
 	}
+}
+void cleanse_string(std::string& value) noexcept {
+	if (!value.empty()) {
+		OPENSSL_cleanse(value.data(), value.size());
+		value.clear();
+	}
+}
+void cleanse_header_map(std::map<std::string, std::string>& headers) noexcept {
+	for (auto& [key, value] : headers) {
+		(void)key;
+		cleanse_string(value);
+	}
+}
+void cleanse_and_free_slist(curl_slist* list) noexcept {
+	for (curl_slist* node = list; node != nullptr; node = node->next) {
+		if (node->data != nullptr) {
+			OPENSSL_cleanse(node->data, std::strlen(node->data));
+		}
+	}
+	curl_slist_free_all(list);
+}
+bool starts_with_https(std::string_view url) noexcept {
+	const std::size_t first = url.find_first_not_of(" \t\v\f");
+	if (first == url.npos || url.size() - first < 8)
+		return false;
+	constexpr std::string_view kScheme = "https://";
+	for (std::size_t i = 0; i < kScheme.size(); ++i) {
+		if (std::tolower(static_cast<unsigned char>(url[first + i])) != kScheme[i])
+			return false;
+	}
+	return true;
 }
 long timeout(std::chrono::milliseconds value) {
 	return static_cast<long>(
@@ -189,9 +224,24 @@ void Client::global_init() {
 }
 void Client::global_cleanup() {} // Automatic runtime lifetime; cannot invalidate active clients.
 Client::Client(ClientConfig config) : impl_(std::make_unique<Impl>()), config_(std::move(config)) {}
-Client::~Client() = default;
+Client::~Client() {
+	if (config_.proxy_password)
+		cleanse_string(*config_.proxy_password);
+	cleanse_header_map(default_headers_);
+}
 Client::Client(Client&&) noexcept = default;
-Client& Client::operator=(Client&&) noexcept = default;
+Client& Client::operator=(Client&& other) noexcept {
+	if (this != &other) {
+		if (config_.proxy_password)
+			cleanse_string(*config_.proxy_password);
+		cleanse_header_map(default_headers_);
+		impl_ = std::move(other.impl_);
+		config_ = std::move(other.config_);
+		default_headers_ = std::move(other.default_headers_);
+		stats_ = other.stats_;
+	}
+	return *this;
+}
 
 Result<Response> Client::execute(const Request& request) {
 	if (!impl_ || !impl_->curl)
@@ -204,6 +254,15 @@ Result<Response> Client::execute(const Request& request) {
 	if (request.body.size() > static_cast<std::uintmax_t>(std::numeric_limits<curl_off_t>::max()))
 		return std::unexpected(Error::validation("Request body is too large"));
 	std::map<std::string, std::string> merged;
+	struct HeaderMapGuard {
+		std::map<std::string, std::string>& map;
+		~HeaderMapGuard() noexcept {
+			for (auto& [key, value] : map) {
+				(void)key;
+				cleanse_string(value);
+			}
+		}
+	} merged_guard{merged};
 	for (const auto& [name, value] : default_headers_) {
 		if (!valid_header(name, value))
 			return std::unexpected(Error::validation("Invalid HTTP header"));
@@ -214,8 +273,8 @@ Result<Response> Client::execute(const Request& request) {
 			return std::unexpected(Error::validation("Invalid HTTP header"));
 		merged[lower(name)] = value;
 	}
-	using HeaderList = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
-	HeaderList headers(nullptr, &curl_slist_free_all);
+	using HeaderList = std::unique_ptr<curl_slist, decltype(&cleanse_and_free_slist)>;
+	HeaderList headers(nullptr, &cleanse_and_free_slist);
 	for (const auto& [name, value] : merged) {
 		std::string text = name;
 		if (value.empty()) {
@@ -225,6 +284,7 @@ Result<Response> Client::execute(const Request& request) {
 			text += value;
 		}
 		curl_slist* appended = curl_slist_append(headers.get(), text.c_str());
+		cleanse_string(text);
 		if (!appended)
 			return std::unexpected(Error::network("Could not allocate HTTP headers"));
 		curl_slist* const prev = headers.release();
@@ -241,7 +301,10 @@ Result<Response> Client::execute(const Request& request) {
 	Capture out{.response = {}, .limit = config_.max_response_bytes};
 	set(CURLOPT_URL, request.url.c_str());
 	set(CURLOPT_PROTOCOLS_STR, "http,https");
-	set(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+	// Prevent HTTPS requests from downgrading to plaintext HTTP across redirects.
+	set(CURLOPT_REDIR_PROTOCOLS_STR, starts_with_https(request.url) ? "https" : "http,https");
+	set(CURLOPT_SSL_VERIFYPEER, 1L);
+	set(CURLOPT_SSL_VERIFYHOST, 2L);
 	set(CURLOPT_NOSIGNAL, 1L);
 	set(CURLOPT_HTTPHEADER, headers.get());
 	set(CURLOPT_TIMEOUT_MS,
@@ -254,7 +317,10 @@ Result<Response> Client::execute(const Request& request) {
 				   static_cast<std::chrono::seconds::rep>(std::numeric_limits<long>::max())));
 	set(CURLOPT_TCP_KEEPIDLE, keepalive_secs);
 	set(CURLOPT_TCP_KEEPINTVL, keepalive_secs);
-	set(CURLOPT_FORBID_REUSE, 0L);
+	// A reused connection that closes before a response can make libcurl
+	// resend the entire request. Keep pooling reads, but start writes fresh.
+	if (request.method != Method::GET)
+		set(CURLOPT_FRESH_CONNECT, 1L);
 #ifdef CURL_HTTP_VERSION_2TLS
 	const curl_version_info_data* version_info = curl_version_info(CURLVERSION_NOW);
 	if (version_info && (version_info->features & CURL_VERSION_HTTP2) != 0)
@@ -264,8 +330,10 @@ Result<Response> Client::execute(const Request& request) {
 	set(CURLOPT_FOLLOWLOCATION, config_.follow_redirects && merged.empty() ? 1L : 0L);
 	set(CURLOPT_MAXREDIRS, static_cast<long>(config_.max_redirects));
 	if (config_.proxy_url) {
-		if (invalid_text(*config_.proxy_url))
-			return std::unexpected(Error::validation("Invalid proxy URL"));
+		if (invalid_text(*config_.proxy_url) ||
+			(config_.proxy_username && invalid_text(*config_.proxy_username)) ||
+			(config_.proxy_password && invalid_text(*config_.proxy_password)))
+			return std::unexpected(Error::validation("Invalid proxy configuration"));
 		set(CURLOPT_PROXY, config_.proxy_url->c_str());
 		if (config_.proxy_username)
 			set(CURLOPT_PROXYUSERNAME, config_.proxy_username->c_str());
@@ -282,7 +350,8 @@ Result<Response> Client::execute(const Request& request) {
 		set(CURLOPT_POST, 1L);
 	else if (request.method != Method::GET || !request.body.empty())
 		set(CURLOPT_CUSTOMREQUEST, method_to_string(request.method).data());
-	if (request.method != Method::GET || !request.body.empty()) {
+	if (request.method == Method::POST || request.method == Method::PUT ||
+		request.method == Method::PATCH || !request.body.empty()) {
 		set(CURLOPT_POSTFIELDS, request.body.data());
 		set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
 	}
@@ -334,6 +403,15 @@ Result<Response> Client::del(std::string_view url) {
 	return execute(request);
 }
 void Client::set_default_header(std::string_view name, std::string_view value) {
+	const std::string target = lower(std::string(name));
+	for (auto it = default_headers_.begin(); it != default_headers_.end();) {
+		if (lower(it->first) == target) {
+			cleanse_string(it->second);
+			it = default_headers_.erase(it);
+		} else {
+			++it;
+		}
+	}
 	default_headers_[std::string(name)] = value;
 }
 } // namespace polymarket::http

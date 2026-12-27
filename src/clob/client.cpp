@@ -8,6 +8,7 @@
 #include <chrono>
 #include <limits>
 #include <map>
+#include <openssl/crypto.h>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -122,6 +123,40 @@ using namespace wire;
 constexpr std::string_view kDefaultClobUrl = "https://clob.polymarket.com";
 constexpr std::string_view kDefaultDataUrl = "https://data-api.polymarket.com";
 constexpr std::string_view kTerminalCursor = "LTE=";
+
+void cleanse_string(std::string& value) noexcept {
+	if (!value.empty()) {
+		OPENSSL_cleanse(value.data(), value.size());
+		value.clear();
+	}
+}
+
+void cleanse_api_creds(std::optional<ApiKeyCredentials>& creds) noexcept {
+	if (!creds)
+		return;
+	cleanse_string(creds->api_secret);
+	cleanse_string(creds->api_passphrase);
+	creds.reset();
+}
+
+void cleanse_builder_creds(std::optional<BuilderKeyCredentials>& creds) noexcept {
+	if (!creds)
+		return;
+	cleanse_string(creds->api_secret);
+	cleanse_string(creds->passphrase);
+	creds.reset();
+}
+
+bool valid_l2_secret(std::string_view secret) {
+	Result<std::vector<std::uint8_t>> decoded = crypto::base64url_decode(secret);
+	if (!decoded)
+		decoded = crypto::base64_decode(secret);
+	if (!decoded)
+		return false;
+	const bool ok = !decoded->empty();
+	OPENSSL_cleanse(decoded->data(), decoded->size());
+	return ok;
+}
 
 PostOrderV1Wire to_wire_v1(const SignedOrder& order) {
 	PostOrderV1Wire wire;
@@ -279,6 +314,11 @@ struct Client::Impl {
 		config.geoblock_url = detail::trim_trailing_slash(config.geoblock_url);
 	}
 
+	~Impl() {
+		cleanse_api_creds(api_creds);
+		cleanse_builder_creds(builder_creds);
+	}
+
 	Result<std::string> get_timestamp(bool force_server = false) {
 		if (!force_server && !config.use_server_time) {
 			const auto now = std::chrono::system_clock::now().time_since_epoch();
@@ -346,6 +386,22 @@ struct Client::Impl {
 			req.body = std::move(body);
 			req.json_content();
 		}
+		struct AuthHeaderGuard {
+			std::map<std::string, std::string>& headers;
+			bool active;
+			~AuthHeaderGuard() noexcept {
+				if (!active) {
+					return;
+				}
+				for (auto& [key, val] : headers) {
+					(void)key;
+					if (!val.empty()) {
+						OPENSSL_cleanse(val.data(), val.size());
+						val.clear();
+					}
+				}
+			}
+		} auth_guard{req.headers, authed};
 		if (authed) {
 			const Result<void> auth = add_l2_auth(req, attach_builder);
 			if (!auth)
@@ -448,9 +504,12 @@ Result<void> Client::authenticate(const crypto::PrivateKey& signer, std::optiona
 								  .api_secret = detail::str_or_empty(*parsed, "secret"),
 								  .api_passphrase = detail::str_or_empty(*parsed, "passphrase")};
 	if (credentials.api_key.empty() || credentials.api_secret.empty() ||
-		credentials.api_passphrase.empty()) {
-		return std::unexpected(Error::parse("Incomplete API credentials"));
+		credentials.api_passphrase.empty() || !valid_l2_secret(credentials.api_secret)) {
+		cleanse_string(credentials.api_secret);
+		cleanse_string(credentials.api_passphrase);
+		return std::unexpected(Error::parse("Incomplete or invalid API credentials"));
 	}
+	cleanse_api_creds(impl_->api_creds);
 	impl_->signer_addr = *addr_result;
 	impl_->funder_addr = funder.value_or(*addr_result);
 	impl_->signature_type = sig_type;
@@ -465,13 +524,14 @@ Result<void> Client::authenticate(const ApiKeyCredentials& credentials,
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
 	if (credentials.api_key.empty() || credentials.api_secret.empty() ||
-		credentials.api_passphrase.empty() || !crypto::base64_decode(credentials.api_secret)) {
+		credentials.api_passphrase.empty() || !valid_l2_secret(credentials.api_secret)) {
 		return std::unexpected(Error::validation("Invalid API credentials"));
 	}
 	if (sig_type == SignatureType::Poly1271 && (!funder || funder->is_zero())) {
 		return std::unexpected(Error::validation(
 			"A non-zero deposit wallet funder address is required with Poly1271"));
 	}
+	cleanse_api_creds(impl_->api_creds);
 	impl_->signature_type = sig_type;
 	impl_->api_creds = credentials;
 	impl_->signer_addr = signer_address;
@@ -484,9 +544,10 @@ Result<void> Client::set_builder_credentials(const BuilderKeyCredentials& creden
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
 	if (credentials.api_key.empty() || credentials.api_secret.empty() ||
-		credentials.passphrase.empty() || !crypto::base64_decode(credentials.api_secret)) {
+		credentials.passphrase.empty() || !valid_l2_secret(credentials.api_secret)) {
 		return std::unexpected(Error::validation("Invalid builder credentials"));
 	}
+	cleanse_builder_creds(impl_->builder_creds);
 	impl_->builder_creds = credentials;
 	impl_->is_builder_mode = true;
 	return {};
@@ -497,8 +558,8 @@ void Client::deauthenticate() {
 		return;
 	impl_->authenticated = false;
 	impl_->is_builder_mode = false;
-	impl_->api_creds.reset();
-	impl_->builder_creds.reset();
+	cleanse_api_creds(impl_->api_creds);
+	cleanse_builder_creds(impl_->builder_creds);
 	impl_->signer_addr.reset();
 	impl_->funder_addr.reset();
 }
@@ -1021,8 +1082,10 @@ Result<LimitOrderBuilder> Client::limit_order(uint256_t token_id) {
 	if (!fr)
 		return std::unexpected(fr.error());
 
-	return LimitOrderBuilder(signer_addr, funder_addr, impl_->signature_type, ts->minimum_tick_size,
-							 fr->base_fee, nr->neg_risk);
+	LimitOrderBuilder builder(signer_addr, funder_addr, impl_->signature_type,
+							  ts->minimum_tick_size, fr->base_fee, nr->neg_risk);
+	builder.token_id(token_id);
+	return builder;
 }
 
 Result<MarketOrderBuilder> Client::market_order(uint256_t token_id) {
@@ -1044,8 +1107,10 @@ Result<MarketOrderBuilder> Client::market_order(uint256_t token_id) {
 	if (!fr)
 		return std::unexpected(fr.error());
 
-	return MarketOrderBuilder(signer_addr, funder_addr, impl_->signature_type,
-							  ts->minimum_tick_size, fr->base_fee, nr->neg_risk);
+	MarketOrderBuilder builder(signer_addr, funder_addr, impl_->signature_type,
+							   ts->minimum_tick_size, fr->base_fee, nr->neg_risk);
+	builder.token_id(token_id);
+	return builder;
 }
 
 Result<LimitOrderBuilder> Client::limit_order_v2(uint256_t asset_id, bool is_position) {

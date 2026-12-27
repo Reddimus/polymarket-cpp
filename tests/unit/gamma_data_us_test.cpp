@@ -147,7 +147,9 @@ private:
 };
 
 polymarket::us::Credentials fixture_us_creds() {
-	return {"fixture-key", std::string(86, 'A') + "=="};
+	std::string encoded(86, 'A');
+	encoded.append(2, '=');
+	return {"fixture-key", std::move(encoded)};
 }
 
 } // namespace
@@ -453,6 +455,10 @@ TEST_CASE("Polymarket US client decodes typed markets, events, orderbook, accoun
 	REQUIRE(book->bids.size() == 1);
 	REQUIRE(book->bids.front().price.value == "0.52");
 	REQUIRE(book->asks.front().quantity == "50");
+
+	const auto account = client.get_account();
+	REQUIRE(account);
+	REQUIRE(account->contains("\"balances\""));
 
 	const auto bal = client.get_balance_typed();
 	REQUIRE(bal);

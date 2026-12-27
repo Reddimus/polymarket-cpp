@@ -6,6 +6,75 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-26
+
+### Performance
+
+- Format fixed-point prices and sizes with integer conversion, avoiding a
+  locale-aware stream for every decimal in an order book.
+
+### Fixed
+
+- **WebSocket shutdown:** Stop delivering queued messages after disconnect
+  and cancel pending callbacks on destruction. CLOB and US callbacks can
+  shut down each other's streams without waiting on each other's threads.
+  Defer joining workers retired from callbacks and reap exited workers
+  non-blockingly using OS-level exit checks without a background thread,
+  keeping each pool alive across teardown so callbacks and `connect()`
+  never block joining another worker.
+- **Transport and secret hygiene:** Prevent HTTPS requests from redirecting
+  to plaintext HTTP, enforce TLS peer and host verification explicitly,
+  cleanse HTTP header maps, default headers, `curl_slist` nodes, proxy
+  password storage, CLOB auth request headers, and outbound WebSocket
+  frame/auth buffers (without intermediate `std::ostringstream` copies)
+  with `OPENSSL_cleanse`, and JSON-escape all fields in US WebSocket
+  subscribe frames.
+- **CLI warnings:** Remove an unused helper in `polymarket-us-cli` so strict
+  `-Wall -Wextra -Wpedantic -Werror` builds succeed cleanly.
+- Keep HTTP status lines out of response headers when a reason phrase contains a colon.
+- **HTTP writes:** Start writes on a fresh connection so libcurl cannot
+  repeat them when a reused connection closes without a response. GET
+  requests continue to reuse connections.
+- **US account reads:** Keep `get_account` as an alias for `get_balance` in the SDK
+  and CLI. Both use the documented `GET /v1/account/balances` endpoint. The previous
+  `/v1/account` request returned HTTP 404.
+- **CLOB L2 HMAC authentication:** Decode both URL-safe (`-_`) and standard
+  (`+/`) base64 API secrets in `crypto::generate_l2_signature()`,
+  `clob::Client::authenticate()`, and `clob::Client::set_builder_credentials()`,
+  and emit padded URL-safe base64 (`=`) signatures matching Polymarket's CLOB
+  L2 contract. Tighten base64 length/padding validation and guard `hmac_sha256`
+  against oversized keys.
+- **Ed25519 safety & US auth helper:** Guard moved-from `Ed25519PrivateKey`
+  instances against null dereference in `public_key()` and `sign()`, switch
+  `crypto::generate_us_auth_headers()` from Unix seconds to Unix milliseconds
+  (excluding query strings from the signed path), and zeroize temporary seed,
+  decoded secret, and stored credential buffers with `OPENSSL_cleanse` across
+  crypto, CLOB, US, WebSocket, and CLI modules.
+- **US HTTP error classification & CLI safety:** Map non-2xx Polymarket US
+  HTTP responses via `Error::from_http_status()` so status codes and
+  `ErrorCode` categories (including `AuthError`, `NotFoundError`,
+  `RateLimitError`, and `ServerError`) are preserved, prioritize typed
+  `ErrorCode` over textual matching in `polymarket-us-cli` so HTTP 429 rate
+  limits classify as retryable `"transport"` errors (exit 4), and avoid echoing
+  credential file contents on JSON parse failures.
+- **OrderBuilder & CLOB builder contracts:** Enforce tick-size alignment on
+  limit and market prices, honor `post_only(true)` rejection on market orders,
+  preserve explicit positive expirations on V1 market orders, require positive
+  expirations for V2/V3 `GTD` orders, and pre-populate
+  `token_id` in `clob::Client::limit_order()` and `market_order()`.
+- **HTTP, pagination, and WebSocket hygiene:** Percent-encode cursors in
+  `build_paginated_query()`, deduplicate `http::Client::set_default_header()`
+  case-insensitively, validate proxy username/password strings, avoid sending
+  form-encoded body headers on bodyless `DELETE` requests, bind local
+  libwebsockets protocol handlers via `local_protocol_name` without advertising
+  spurious `Sec-WebSocket-Protocol` headers, and join WebSocket workers when
+  handshakes close early.
+
+### Documentation
+
+- Add separate build and test instructions for native Windows 11 x64 and
+  Ubuntu 24.04 or 26.04 on WSL 2 in `CONTRIBUTING.md`.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added
@@ -153,7 +222,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Fix query overload recursion and transitive HTTP linking.
 - Include legacy CLOB builders, crypto, and HTTP modules; Gamma/Data remained stubs.
 
-[Unreleased]: https://github.com/Reddimus/polymarket-cpp/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Reddimus/polymarket-cpp/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/Reddimus/polymarket-cpp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.5.0
 [0.4.3]: https://github.com/Reddimus/polymarket-cpp/releases/tag/v0.4.3

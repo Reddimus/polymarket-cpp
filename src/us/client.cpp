@@ -131,6 +131,12 @@ struct Client::Impl {
 	std::optional<crypto::Ed25519PrivateKey> signing_key;
 	http::Client http_client;
 
+	~Impl() {
+		if (credentials && !credentials->secret_key.empty()) {
+			OPENSSL_cleanse(credentials->secret_key.data(), credentials->secret_key.size());
+		}
+	}
+
 	/// Sign the canonical message with the loaded Ed25519 key.
 	/// Returns base64(signature).
 	Result<std::string> sign(std::string_view message) {
@@ -161,7 +167,7 @@ struct Client::Impl {
 			std::ostringstream msg;
 			msg << "Polymarket US public GET " << path << " returned HTTP " << resp->status_code
 				<< ": " << resp->body;
-			return std::unexpected(Error::network(msg.str()));
+			return std::unexpected(Error::from_http_status(resp->status_code, msg.str()));
 		}
 		return resp->body;
 	}
@@ -215,7 +221,7 @@ struct Client::Impl {
 			std::ostringstream errmsg;
 			errmsg << "Polymarket US authed " << method_str << " " << path << " returned HTTP "
 				   << resp->status_code << ": " << resp->body;
-			return std::unexpected(Error::network(errmsg.str()));
+			return std::unexpected(Error::from_http_status(resp->status_code, errmsg.str()));
 		}
 		return resp->body;
 	}
@@ -232,6 +238,15 @@ Client::Client(Client&&) noexcept = default;
 Client& Client::operator=(Client&&) noexcept = default;
 
 Result<void> Client::set_credentials(Credentials creds) {
+	struct SecretGuard {
+		std::string& value;
+		~SecretGuard() {
+			if (!value.empty()) {
+				OPENSSL_cleanse(value.data(), value.size());
+				value.clear();
+			}
+		}
+	} secret_guard{creds.secret_key};
 	if (!impl_)
 		return std::unexpected(Error::validation("Client moved-from"));
 	// Decode the base64 secret; expect 64 bytes (seed||pub).
@@ -255,6 +270,10 @@ Result<void> Client::set_credentials(Credentials creds) {
 	OPENSSL_cleanse(seed.data(), seed.size());
 	if (!key.has_value()) {
 		return std::unexpected(key.error());
+	}
+	if (!creds.secret_key.empty()) {
+		OPENSSL_cleanse(creds.secret_key.data(), creds.secret_key.size());
+		creds.secret_key.clear();
 	}
 	impl_->signing_key.emplace(std::move(*key));
 	impl_->credentials = std::move(creds);
@@ -565,9 +584,7 @@ Result<std::string> Client::get_balance() {
 }
 
 Result<std::string> Client::get_account() {
-	if (!impl_)
-		return std::unexpected(Error::validation("Client moved-from"));
-	return impl_->authed_request(http::Method::GET, "/v1/account", "");
+	return get_balance();
 }
 
 // ----- Typed Response Parsers & Methods -----

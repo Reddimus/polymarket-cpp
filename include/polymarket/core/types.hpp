@@ -6,6 +6,7 @@
 /// Includes fixed-precision decimal, big integers (uint256), and address types.
 
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <iomanip>
@@ -189,29 +190,23 @@ public:
 
 	/// Convert to string
 	[[nodiscard]] std::string to_string() const {
-		std::int64_t integer = value_ / SCALE;
-		std::int64_t fraction = value_ % SCALE;
-		if (fraction < 0)
-			fraction = -fraction;
-
-		// If fraction is 0, return just the integer part
-		if (fraction == 0) {
-			return std::to_string(integer);
-		}
-
-		std::ostringstream oss;
-		oss.imbue(std::locale::classic());
+		const std::int64_t integer = value_ / SCALE;
+		const std::int64_t fraction = value_ % SCALE;
+		std::array<char, 32> buffer{}; // A signed int64 plus a decimal point fits in 21 bytes.
+		char* end = buffer.data();
+		char* const limit = end + buffer.size();
 		if (value_ < 0 && integer == 0)
-			oss << '-';
-		oss << integer << "." << std::setw(DECIMALS) << std::setfill('0') << fraction;
-		std::string result = oss.str();
-
-		// Strip trailing zeros after decimal point
-		auto last_nonzero = result.find_last_not_of('0');
-		if (last_nonzero != std::string::npos && result[last_nonzero] != '.') {
-			result = result.substr(0, last_nonzero + 1);
+			*end++ = '-';
+		end = std::to_chars(end, limit, integer).ptr;
+		if (fraction != 0) {
+			// Adding SCALE pads the fraction with zeros behind a leading 1.
+			char* const point = end;
+			end = std::to_chars(end, limit, SCALE + (fraction < 0 ? -fraction : fraction)).ptr;
+			*point = '.';
+			while (end[-1] == '0')
+				--end;
 		}
-		return result;
+		return {buffer.data(), end};
 	}
 
 	/// Check if zero

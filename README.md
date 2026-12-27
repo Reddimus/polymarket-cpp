@@ -54,6 +54,8 @@ After building (or installing via Homebrew), inspect live public Polymarket US m
 
 Pass `--help` to view all public explorer commands and the authenticated JSON stdin/stdout protocol
 documented in [docs/authentication.md](docs/authentication.md).
+The US SDK and CLI accept `get_account` as an alias for `get_balance`. Both return the
+[account balances](https://docs.polymarket.us/api-reference/account/get-account-balances) response.
 
 ---
 
@@ -191,14 +193,18 @@ licenses are installed cleanly alongside the SDK.
 
 ## Building, Testing & Quality Gates
 
+[Build and test from source on Windows 11 or Ubuntu under WSL 2](CONTRIBUTING.md#windows-11-and-ubuntu-on-wsl).
+
 Requires CMake 3.31+, a C++23 compiler (GCC 13+, Clang 18+ with libc++, Clang 19+ with libstdc++,
-Apple Clang, or MSVC 2022+), OpenSSL 3+, libcurl 7.85+ (thread-safe init), libwebsockets, and
+Apple Clang, or MSVC 19.44+), OpenSSL 3+, libcurl 7.85+ (thread-safe init), libwebsockets, and
 pkg-config on Unix. CMake fetches pinned SHA-256 archives of `secp256k1 0.8.0`, private `Glaze 9.1.0`,
 `Catch2 3.16.1`, and (opt-in) `Google Benchmark 1.10.0`.
 
 ```sh
-# Ubuntu 24.04
-sudo apt install build-essential git cmake pkg-config clang-format libssl-dev libcurl4-openssl-dev libwebsockets-dev
+# Ubuntu 24.04 includes CMake 3.28. Use pipx for CMake 3.31 or later.
+sudo apt install build-essential git pipx pkg-config clang-format libssl-dev libcurl4-openssl-dev libwebsockets-dev
+pipx install cmake
+export PATH="$HOME/.local/bin:$PATH"
 # macOS
 brew install cmake pkg-config openssl curl libwebsockets
 

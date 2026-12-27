@@ -54,6 +54,11 @@ using OnMessage = std::function<void(std::string_view)>;
 using OnStateChange = std::function<void(bool connected)>;
 
 /// Polymarket US WebSocket market-data and trade subscriber
+///
+/// Service callbacks may disconnect or destroy this or another subscriber
+/// without waiting for a worker. Destruction cancels pending callbacks.
+/// Active callbacks must own their captures through return. Call connect()
+/// outside callbacks and externally serialize other operations.
 class Subscriber {
 public:
 	/// Default constructor
