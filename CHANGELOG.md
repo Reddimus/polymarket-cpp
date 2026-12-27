@@ -31,7 +31,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credential file contents on JSON parse failures.
 - **OrderBuilder & CLOB builder contracts:** Enforce tick-size alignment on
   limit and market prices, honor `post_only(true)` rejection on market orders,
-  require positive expirations for V2/V3 `GTD` orders, and pre-populate
+  preserve explicit positive expirations on V1 market orders, require positive
+  expirations for V2/V3 `GTD` orders, and pre-populate
   `token_id` in `clob::Client::limit_order()` and `market_order()`.
 - **HTTP, pagination, and WebSocket hygiene:** Percent-encode cursors in
   `build_paginated_query()`, deduplicate `http::Client::set_default_header()`

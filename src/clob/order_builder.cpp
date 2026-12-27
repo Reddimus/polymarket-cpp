@@ -248,7 +248,7 @@ Result<SignableOrder> OrderBuilder<Market>::build() const try {
 	if (!amounts)
 		return std::unexpected(amounts.error());
 	return assemble_v1(token_id_, *side_, *amounts, maker_, signer_, taker_, signature_type_,
-					   fee_rate_, nonce_, std::nullopt, salt_, order_type_.value_or(OrderType::FOK),
+					   fee_rate_, nonce_, expiration_, salt_, order_type_.value_or(OrderType::FOK),
 					   post_only_);
 } catch (const std::exception& error) {
 	return std::unexpected(Error::validation(error.what()));
