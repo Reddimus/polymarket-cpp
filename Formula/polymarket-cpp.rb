@@ -1,8 +1,8 @@
 class PolymarketCpp < Formula
   desc "C++23 SDK and CLI for Polymarket US, CLOB V2/V3, Gamma, and Data API v2"
   homepage "https://github.com/Reddimus/polymarket-cpp"
-  url "https://github.com/Reddimus/polymarket-cpp/archive/refs/tags/v0.6.1.tar.gz"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  url "https://github.com/Reddimus/polymarket-cpp/archive/refs/tags/v0.6.0.tar.gz"
+  sha256 "cfa15571af7fb93b913428962905b811e2f248218ab7ed1cba3c0857199d064b"
   license "MIT"
 
   depends_on "cmake" => :build
@@ -38,7 +38,7 @@ class PolymarketCpp < Formula
   end
 
   test do
-    assert_match "polymarket-us-cli 0.6.1", shell_output("#{bin}/polymarket-us-cli --version")
+    assert_match "polymarket-us-cli 0.6.0", shell_output("#{bin}/polymarket-us-cli --version")
     assert_match "--public-markets", shell_output("#{bin}/polymarket-us-cli --help")
   end
 end

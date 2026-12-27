@@ -106,6 +106,7 @@ private:
 };
 
 namespace detail {
+/// Escape cursor bytes outside the RFC 3986 unreserved set for one query parameter.
 [[nodiscard]] inline std::string percent_encode_query_value(std::string_view input) {
 	constexpr char kHex[] = "0123456789ABCDEF";
 	std::string encoded;
