@@ -237,12 +237,14 @@ std::string http_response(int status, std::string_view body, std::string_view ex
 }
 
 TEST_CASE("HTTP transport preserves body and empty headers", "[http]") {
-	LoopbackServer server(http_response(200, "hello", "X-Empty: \r\n"));
+	LoopbackServer server(
+		"HTTP/1.1 200 Report: Ready\r\nContent-Length: 5\r\nX-Empty: \r\n\r\nhello");
 	polymarket::http::Client client;
 	const polymarket::Result<polymarket::http::Response> result =
 		client.get(server.base_url() + "/weather");
 	REQUIRE(result);
 	REQUIRE(result->body == "hello");
+	REQUIRE(result->headers.size() == 2);
 	REQUIRE(result->headers.at("x-empty").empty());
 }
 TEST_CASE("HTTP transport bounds decoded responses", "[http]") {

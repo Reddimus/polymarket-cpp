@@ -81,8 +81,10 @@ std::size_t write_header(char* data, std::size_t size, std::size_t count, void* 
 	out.header_bytes += length;
 	try {
 		std::string_view line(data, length);
-		if (line.starts_with("HTTP/"))
+		if (line.starts_with("HTTP/")) {
 			out.response.headers.clear();
+			return length;
+		}
 		const std::size_t colon = line.find(':');
 		if (colon != line.npos) {
 			std::string_view value = line.substr(colon + 1);

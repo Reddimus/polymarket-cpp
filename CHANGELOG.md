@@ -15,6 +15,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Keep HTTP status lines out of response headers when a reason phrase contains a colon.
 - **HTTP writes:** Start writes on a fresh connection so libcurl cannot
   repeat them when a reused connection closes without a response. GET
   requests continue to reuse connections.
