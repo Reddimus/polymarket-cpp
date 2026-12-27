@@ -2,9 +2,7 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstddef>
-#include <future>
 #include <latch>
 #include <libwebsockets.h>
 #include <memory>
@@ -32,8 +30,18 @@ inline bool keep_tls_initialized() {
 }
 
 // Joining between callbacks can deadlock. Reap their workers before process exit.
+struct ThreadExitSignal {
+	std::shared_ptr<std::atomic<bool>> finished;
+	~ThreadExitSignal() noexcept {
+		if (finished)
+			finished->store(true, std::memory_order_release);
+	}
+};
+
 class RetiredThreads {
 public:
+	using Finished = std::shared_ptr<std::atomic<bool>>;
+
 	static RetiredThreads& instance() {
 		static RetiredThreads value;
 		return value;
@@ -48,7 +56,12 @@ public:
 			threads_.clear();
 		}
 	}
-	void adopt(std::thread thread, std::shared_future<void> finished) noexcept {
+	void adopt(std::thread thread, Finished finished) noexcept {
+		try {
+			(void)reap(false);
+		} catch (...) { // NOLINT(bugprone-empty-catch): adopt must stay noexcept.
+						// Keep adopting even if reaping an earlier worker threw.
+		}
 		try {
 			const std::lock_guard lock(mutex_);
 			threads_.reserve(threads_.size() + 1);
@@ -68,8 +81,8 @@ public:
 				ready.reserve(threads_.size());
 				std::size_t kept = 0;
 				for (std::size_t i = 0; i < threads_.size(); ++i) {
-					if (threads_[i].finished.wait_for(std::chrono::seconds::zero()) ==
-							std::future_status::ready &&
+					if ((!threads_[i].finished ||
+						 threads_[i].finished->load(std::memory_order_acquire)) &&
 						threads_[i].thread.get_id() != std::this_thread::get_id())
 						ready.push_back(std::move(threads_[i]));
 					else {
@@ -95,7 +108,7 @@ private:
 	std::mutex mutex_;
 	struct Record {
 		std::thread thread;
-		std::shared_future<void> finished;
+		Finished finished;
 	};
 	std::vector<Record> threads_;
 };
@@ -159,8 +172,8 @@ struct WsRuntime {
 		// Initialize the reaper after OpenSSL so its exit handler joins workers first.
 		(void)RetiredThreads::instance();
 		const std::shared_ptr<std::latch> ready = std::make_shared<std::latch>(1);
-		std::promise<void> completion;
-		finished_ = completion.get_future().share();
+		const RetiredThreads::Finished finished = std::make_shared<std::atomic<bool>>(false);
+		finished_ = finished;
 		lws_context* const active = context;
 		timer_.owner = this;
 		lws_sul_schedule(active, 0, &timer_.sul, &timer_callback, 100000);
@@ -168,24 +181,26 @@ struct WsRuntime {
 		try {
 			const std::lock_guard lock(thread_mutex_);
 			thread_ = std::thread(
-				[state, ready, active, tick, completion = std::move(completion)]() mutable {
+				[worker_state = state, ready, active, tick, thread_exit = finished]() mutable {
 					on_service_thread_ = true;
+					thread_local ThreadExitSignal exit_signal;
+					exit_signal.finished = std::move(thread_exit);
 					ready->wait();
 					try {
-						while (!state->should_stop.load(std::memory_order_acquire)) {
+						while (!worker_state->should_stop.load(std::memory_order_acquire)) {
 							if (lws_service(active, 0) < 0)
 								break;
-							if (!state->should_stop.load(std::memory_order_acquire))
-								tick(*state);
+							if (!worker_state->should_stop.load(std::memory_order_acquire))
+								tick(*worker_state);
 						}
 					} catch (...) {
 						// Transport failures end this connection.
-						state->connected.store(false, std::memory_order_release);
+						worker_state->connected.store(false, std::memory_order_release);
 					}
-					state->connected.store(false, std::memory_order_release);
-					state->release_context();
-					state->worker_running.store(false, std::memory_order_release);
-					completion.set_value_at_thread_exit();
+					worker_state->connected.store(false, std::memory_order_release);
+					worker_state->release_context();
+					worker_state->worker_running.store(false, std::memory_order_release);
+					worker_state.reset();
 				});
 		} catch (...) {
 			worker_running.store(false, std::memory_order_release);
@@ -213,6 +228,6 @@ private:
 	std::mutex context_mutex_;
 	std::mutex thread_mutex_;
 	std::thread thread_;
-	std::shared_future<void> finished_;
+	RetiredThreads::Finished finished_;
 };
 } // namespace polymarket::detail

@@ -41,15 +41,24 @@ std::string now_unix_ms() {
 	return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
 }
 
-/// Build a subscribe frame for the given subscription type. Hand-rolled
-/// JSON is fine here — flat shape, escape-free strings (slugs are
-/// kebab-case ASCII, subscription_type is a fixed enum literal).
+void cleanse_string(std::string& value) noexcept {
+	if (!value.empty()) {
+		OPENSSL_cleanse(value.data(), value.size());
+		value.clear();
+	}
+}
+
+/// Build a subscribe frame with JSON-escaped fields.
 std::string build_subscribe_frame(std::string_view subscription_type,
 								  const std::vector<std::string>& slugs,
 								  std::string_view request_id) {
+	std::string encoded_request_id;
+	std::string encoded_subscription_type;
+	(void)glz::write_json(request_id, encoded_request_id);
+	(void)glz::write_json(subscription_type, encoded_subscription_type);
 	std::ostringstream o;
-	o << R"({"subscribe":{"requestId":")" << request_id << R"(","subscriptionType":")"
-	  << subscription_type << R"(","marketSlugs":[)";
+	o << R"({"subscribe":{"requestId":)" << encoded_request_id << R"(,"subscriptionType":)"
+	  << encoded_subscription_type << R"(,"marketSlugs":[)";
 	for (std::size_t i = 0; i < slugs.size(); ++i) {
 		if (i)
 			o << ',';
@@ -94,9 +103,17 @@ struct Subscriber::Impl : detail::WsRuntime {
 
 	Impl() = default;
 	~Impl() {
-		if (!cfg.secret_key.empty()) {
-			OPENSSL_cleanse(cfg.secret_key.data(), cfg.secret_key.size());
+		cleanse_send_queue();
+		cleanse_string(cfg.secret_key);
+		cleanse_string(auth_sig);
+		cleanse_string(auth_ts);
+	}
+
+	void cleanse_send_queue() noexcept {
+		for (std::string& frame : send_queue) {
+			cleanse_string(frame);
 		}
+		send_queue.clear();
 	}
 
 	void retire() { WsRuntime::retire(state_cb, message_cb); }
@@ -180,6 +197,10 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 				if (impl->should_stop.load(std::memory_order_acquire))
 					return -1;
 				std::string frame;
+				struct FrameGuard {
+					std::string& value;
+					~FrameGuard() noexcept { cleanse_string(value); }
+				} frame_guard{frame};
 				{
 					std::lock_guard<std::mutex> g(impl->send_mutex);
 					if (impl->send_queue.empty())
@@ -189,6 +210,13 @@ static int subscriber_callback(struct lws* wsi, enum lws_callback_reasons reason
 				}
 				// libwebsockets requires LWS_PRE bytes of pre-padding for headers.
 				std::vector<unsigned char> buf(LWS_PRE + frame.size());
+				struct BufferGuard {
+					std::vector<unsigned char>& bytes;
+					~BufferGuard() noexcept {
+						if (!bytes.empty())
+							OPENSSL_cleanse(bytes.data(), bytes.size());
+					}
+				} buf_guard{buf};
 				std::memcpy(buf.data() + LWS_PRE, frame.data(), frame.size());
 				int written = lws_write(wsi, buf.data() + LWS_PRE, frame.size(), LWS_WRITE_TEXT);
 				if (written < 0 || static_cast<std::size_t>(written) != frame.size()) {
@@ -320,7 +348,7 @@ Result<void> Subscriber::connect() {
 	state->should_stop.store(false, std::memory_order_release);
 	{
 		const std::lock_guard lock(state->send_mutex);
-		state->send_queue.clear();
+		state->cleanse_send_queue();
 	}
 	state->receive_buffer.clear();
 

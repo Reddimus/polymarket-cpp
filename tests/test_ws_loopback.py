@@ -83,7 +83,7 @@ worker = threading.Thread(target=server.serve_forever, daemon=True)
 worker.start()
 try:
     for kind in ["us", "clob"]:
-        for mode in ["destroy", "throw", "move", "reconnect", "subscribe"]:
+        for mode in ["destroy", "tls_exit", "throw", "move", "reconnect", "subscribe"]:
             result = subprocess.run([sys.argv[1], kind, str(server.server_port), mode], capture_output=True, text=True, timeout=15)
             assert result.returncode == 0, (kind, mode, result.returncode, result.stdout, result.stderr)
             assert not server.failures, server.failures

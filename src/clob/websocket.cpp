@@ -34,6 +34,13 @@ using glz_node = glz::generic_u64;
 constexpr std::size_t kMaxFrameSize = 1 << 20; // 1 MiB
 constexpr const char* kClobProtocolName = "polymarket-clob-ws";
 
+void cleanse_string(std::string& value) noexcept {
+	if (!value.empty()) {
+		OPENSSL_cleanse(value.data(), value.size());
+		value.clear();
+	}
+}
+
 /// Tokenize the ``wss://host[:port]/path`` form into its three pieces.
 struct ParsedUrl {
 	std::string host;
@@ -130,14 +137,18 @@ struct WebSocketClient::Impl : detail::WsRuntime {
 	bool initial_subscription{false};
 
 	~Impl() {
+		cleanse_send_queue();
 		if (credentials) {
-			if (!credentials->api_secret.empty()) {
-				OPENSSL_cleanse(credentials->api_secret.data(), credentials->api_secret.size());
-			}
-			if (!credentials->passphrase.empty()) {
-				OPENSSL_cleanse(credentials->passphrase.data(), credentials->passphrase.size());
-			}
+			cleanse_string(credentials->api_secret);
+			cleanse_string(credentials->passphrase);
 		}
+	}
+
+	void cleanse_send_queue() noexcept {
+		for (std::string& frame : send_queue) {
+			cleanse_string(frame);
+		}
+		send_queue.clear();
 	}
 
 	void retire() { WsRuntime::retire(state_cb, message_cb, error_cb); }
@@ -227,6 +238,10 @@ static int clob_ws_callback(struct lws* wsi, enum lws_callback_reasons reason, v
 				if (impl->should_stop.load(std::memory_order_acquire))
 					return -1;
 				std::string frame;
+				struct FrameGuard {
+					std::string& value;
+					~FrameGuard() noexcept { cleanse_string(value); }
+				} frame_guard{frame};
 				{
 					std::lock_guard<std::mutex> g(impl->send_mutex);
 					if (impl->send_queue.empty()) {
@@ -236,6 +251,13 @@ static int clob_ws_callback(struct lws* wsi, enum lws_callback_reasons reason, v
 					impl->send_queue.pop_front();
 				}
 				std::vector<unsigned char> buf(LWS_PRE + frame.size());
+				struct BufferGuard {
+					std::vector<unsigned char>& bytes;
+					~BufferGuard() noexcept {
+						if (!bytes.empty())
+							OPENSSL_cleanse(bytes.data(), bytes.size());
+					}
+				} buf_guard{buf};
 				std::memcpy(buf.data() + LWS_PRE, frame.data(), frame.size());
 				int written = lws_write(wsi, buf.data() + LWS_PRE, frame.size(), LWS_WRITE_TEXT);
 				if (written < 0 || static_cast<std::size_t>(written) != frame.size()) {
@@ -342,7 +364,7 @@ VoidResult WebSocketClient::connect() {
 	state->should_stop.store(false, std::memory_order_release);
 	{
 		const std::lock_guard lock(state->send_mutex);
-		state->send_queue.clear();
+		state->cleanse_send_queue();
 	}
 	state->fragment_buf.clear();
 	state->initial_subscription = false;
@@ -536,11 +558,25 @@ Result<SubscriptionId> WebSocketClient::subscribe_user(const std::vector<Bytes32
 		auth["secret"] = creds->api_secret;
 		auth["passphrase"] = creds->passphrase;
 		std::string encoded;
+		struct StringGuard {
+			std::string& value;
+			~StringGuard() noexcept { cleanse_string(value); }
+		} encoded_guard{encoded};
 		(void)glz::write_json(auth, encoded);
+		if (auth.is_object()) {
+			glz_node::object_t& obj = auth.get_object();
+			for (const char* key : {"apiKey", "secret", "passphrase"}) {
+				if (const auto it = obj.find(key); it != obj.end() && it->second.is_string()) {
+					cleanse_string(it->second.get<std::string>());
+				}
+			}
+		}
 		o << R"({"type":"user","auth":)" << encoded << R"(,"markets":)"
 		  << bytes32_array_json(markets) << '}';
 	}
-	impl_->enqueue(o.str());
+	std::string frame = o.str();
+	o.str({});
+	impl_->enqueue(std::move(frame));
 	impl_->initial_subscription = true;
 	SubscriptionId sub{impl_->next_sub_id.fetch_add(1, std::memory_order_relaxed)};
 	std::lock_guard<std::mutex> g(impl_->sub_mutex);

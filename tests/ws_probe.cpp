@@ -1,8 +1,11 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <future>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <polymarket/clob/websocket.hpp>
 #include <polymarket/crypto/ed25519.hpp>
 #include <polymarket/us/ws/subscriber.hpp>
@@ -12,6 +15,25 @@
 #include <type_traits>
 
 using namespace std::chrono_literals;
+
+struct TlsExitState {
+	std::mutex mu;
+	std::condition_variable cv;
+	bool ready{false};
+	std::atomic<bool> started{false};
+	std::promise<void> exited;
+};
+
+template <class ClientPtr>
+struct DestroyAndSignal {
+	std::shared_ptr<TlsExitState> shared;
+	ClientPtr other;
+	~DestroyAndSignal() noexcept {
+		other.reset();
+		if (shared)
+			shared->exited.set_value();
+	}
+};
 
 template <class Factory>
 int exercise(Factory factory, std::string_view mode) {
@@ -49,6 +71,46 @@ int exercise(Factory factory, std::string_view mode) {
 		}
 		std::this_thread::sleep_for(100ms);
 		client->disconnect();
+	} else if (mode == "tls_exit") {
+		using ClientPtr = decltype(client);
+		ClientPtr backup = factory();
+		if (!backup->connect())
+			return 23;
+		const std::shared_ptr<TlsExitState> state = std::make_shared<TlsExitState>();
+		std::future<void> exited_future = state->exited.get_future();
+		client->on_message([state, &client, &backup](const auto&) {
+			if (state->started.exchange(true, std::memory_order_acq_rel))
+				return;
+			ClientPtr to_destroy;
+			ClientPtr to_retire;
+			{
+				std::unique_lock lock(state->mu);
+				state->cv.wait(lock, [&] { return state->ready; });
+				to_destroy = std::move(client);
+				to_retire = std::move(backup);
+			}
+			thread_local DestroyAndSignal<ClientPtr> cleanup{state, std::move(to_retire)};
+			(void)cleanup;
+			to_destroy.reset();
+		});
+		const bool connected = client->connect().has_value();
+		{
+			const std::lock_guard lock(state->mu);
+			state->ready = true;
+		}
+		state->cv.notify_all();
+		if (!connected)
+			return 25;
+		if (exited_future.wait_for(5s) != std::future_status::ready)
+			return 24;
+		{
+			const std::lock_guard lock(state->mu);
+			if (client)
+				client->disconnect();
+			if (backup)
+				backup->disconnect();
+		}
+		return 0;
 	} else {
 		std::atomic<int> messages = 0;
 		std::atomic<bool> complete = false;

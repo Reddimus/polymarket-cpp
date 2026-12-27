@@ -188,13 +188,6 @@ std::string require_string(const glz_node& node, std::string_view key, std::stri
 	return v->get<std::string>();
 }
 
-std::string string_or_empty(const glz_node& node, std::string_view key) {
-	const glz_node* v = find_field(node, key);
-	if (!v || !v->is_string())
-		return {};
-	return v->get<std::string>();
-}
-
 std::optional<std::string> opt_string(const glz_node& node, std::string_view key) {
 	const glz_node* v = find_field(node, key);
 	if (!v || !v->is_string())
