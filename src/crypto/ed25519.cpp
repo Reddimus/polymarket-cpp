@@ -170,7 +170,7 @@ Result<std::pair<std::string, std::string>> generate_us_auth_headers(std::string
 																	 std::string_view path) {
 	(void)key_id;
 	// Polymarket US requires Unix milliseconds in X-PM-Timestamp.
-	const auto now = std::chrono::system_clock::now();
+	const std::chrono::system_clock::time_point now = std::chrono::system_clock::now();
 	const std::int64_t timestamp =
 		std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
 	std::string ts_str = std::to_string(timestamp);

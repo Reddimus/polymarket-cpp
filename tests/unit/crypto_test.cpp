@@ -241,14 +241,14 @@ TEST_CASE("L2 HMAC accepts URL-safe and standard base64 secrets with padded outp
 	const std::string std_secret = "+//+7/v//u/7//7v+//+7/v//u/7//7v+//+7/v//u8=";
 	const std::string expected = "e9wEt-5D9vNYxAs3eBhvntoIyQLCeCURqAMaEHrXjG8=";
 
-	const auto sig_url =
+	const Result<std::string> sig_url =
 		generate_l2_signature(url_secret, "1700000000", "POST", "/order", R"({"a":1})");
 	REQUIRE(sig_url);
 	REQUIRE(sig_url->size() == 44);
 	REQUIRE(sig_url->ends_with('='));
 	REQUIRE(*sig_url == expected);
 
-	const auto sig_std =
+	const Result<std::string> sig_std =
 		generate_l2_signature(std_secret, "1700000000", "POST", "/order", R"({"a":1})");
 	REQUIRE(sig_std);
 	REQUIRE(*sig_std == expected);
@@ -269,19 +269,19 @@ TEST_CASE("Ed25519 moved-from safety and US auth helper millisecond contract",
 	for (std::size_t i = 0; i < seed.size(); ++i)
 		seed[i] = static_cast<std::uint8_t>(i + 1);
 
-	auto first = Ed25519PrivateKey::from_seed(seed);
+	Result<Ed25519PrivateKey> first = Ed25519PrivateKey::from_seed(seed);
 	REQUIRE(first);
-	const auto expected_pub = first->public_key();
+	const Result<std::array<std::uint8_t, 32>> expected_pub = first->public_key();
 	REQUIRE(expected_pub);
 
 	Ed25519PrivateKey moved(std::move(*first));
-	const auto moved_pub = first->public_key();
+	const Result<std::array<std::uint8_t, 32>> moved_pub = first->public_key();
 	REQUIRE_FALSE(moved_pub);
 	REQUIRE(moved_pub.error().code() == ErrorCode::CryptoError);
-	const auto moved_sig = first->sign("hello");
+	const Result<Ed25519Signature> moved_sig = first->sign("hello");
 	REQUIRE_FALSE(moved_sig);
 	REQUIRE(moved_sig.error().code() == ErrorCode::CryptoError);
-	const auto moved_ok = moved.public_key();
+	const Result<std::array<std::uint8_t, 32>> moved_ok = moved.public_key();
 	REQUIRE(moved_ok);
 	REQUIRE(*moved_ok == *expected_pub);
 
@@ -290,18 +290,18 @@ TEST_CASE("Ed25519 moved-from safety and US auth helper millisecond contract",
 	std::copy(expected_pub->begin(), expected_pub->end(), secret64.begin() + 32);
 	const std::string secret_b64 = base64_encode(secret64);
 
-	const auto headers =
+	const Result<std::pair<std::string, std::string>> headers =
 		generate_us_auth_headers("key-id", secret_b64, "GET", "/v1/orders/open?limit=5");
 	REQUIRE(headers);
 	// Unix milliseconds (>= 13 digits since 2001).
 	REQUIRE(headers->first.size() >= 13);
-	const auto sig_bytes = base64_decode(headers->second);
+	const Result<std::vector<std::uint8_t>> sig_bytes = base64_decode(headers->second);
 	REQUIRE(sig_bytes);
 	REQUIRE(sig_bytes->size() == 64);
 	Ed25519Signature sig{};
 	std::copy_n(sig_bytes->begin(), 64, sig.begin());
 	const std::string canonical = headers->first + "GET/v1/orders/open";
-	const auto verified = ed25519_verify(
+	const Result<bool> verified = ed25519_verify(
 		std::span{reinterpret_cast<const std::uint8_t*>(canonical.data()), canonical.size()}, sig,
 		*expected_pub);
 	REQUIRE(verified);

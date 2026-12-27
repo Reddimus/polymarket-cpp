@@ -2,6 +2,7 @@
 
 #include "../../src/detail/json.hpp"
 #include "polymarket/clob/client.hpp"
+#include "polymarket/core/retry.hpp"
 #include "polymarket/crypto/hmac.hpp"
 #include "polymarket/http/client.hpp"
 #include "polymarket/us/client.hpp"
@@ -866,7 +867,8 @@ TEST_CASE("HTTP default header updates case-insensitively and omits form type on
 
 	polymarket::http::Client bad_proxy(
 		{.proxy_url = "http://127.0.0.1:8080", .proxy_password = "bad\r\npass"});
-	const auto proxy_res = bad_proxy.get(server.base_url());
+	const polymarket::Result<polymarket::http::Response> proxy_res =
+		bad_proxy.get(server.base_url());
 	REQUIRE_FALSE(proxy_res);
 	REQUIRE(proxy_res.error().code() == polymarket::ErrorCode::ValidationError);
 }
@@ -874,7 +876,8 @@ TEST_CASE("HTTP default header updates case-insensitively and omits form type on
 TEST_CASE("CLOB accepts URL-safe L2 secrets and pre-populates limit_order token_id",
 		  "[http][clob][regression]") {
 	LoopbackServer server(http_response(200, R"({"apiKeys":[]})"));
-	auto client = polymarket::clob::Client::create({.base_url = server.origin()});
+	polymarket::Result<polymarket::clob::Client> client =
+		polymarket::clob::Client::create({.base_url = server.origin()});
 	REQUIRE(client);
 	const polymarket::Address signer = polymarket::Address::from_hex("1");
 	const std::string url_secret = "-__-7_v__u_7__7v-__-7_v__u_7__7v-__-7_v__u8=";
@@ -889,21 +892,31 @@ TEST_CASE("CLOB accepts URL-safe L2 secrets and pre-populates limit_order token_
 	client->set_tick_size(tok, polymarket::clob::TickSize::Hundredth);
 	client->set_neg_risk(tok, false);
 	client->set_fee_rate_bps(tok, 0);
-	auto builder = client->limit_order(tok);
+	polymarket::Result<polymarket::clob::LimitOrderBuilder> builder = client->limit_order(tok);
 	REQUIRE(builder);
 	builder->side(polymarket::clob::Side::Buy);
 	builder->price(polymarket::Decimal("0.50")).size(polymarket::Decimal("10"));
-	const auto built = builder->build();
+	const polymarket::Result<polymarket::clob::SignableOrder> built = builder->build();
 	REQUIRE(built);
 	REQUIRE(built->order.token_id == tok);
 }
 
 TEST_CASE("US HTTP client preserves status codes and ErrorCode categories",
 		  "[http][us][regression]") {
+	for (const int status : {409, 422}) {
+		CAPTURE(status);
+		LoopbackServer srv(http_response(status, R"({"error":"invalid request"})"));
+		polymarket::us::Client c(srv.origin(), srv.origin());
+		const polymarket::Result<std::string> res = c.get_health();
+		REQUIRE_FALSE(res);
+		REQUIRE(res.error().http_status() == status);
+		REQUIRE(res.error().code() == polymarket::ErrorCode::BadRequestError);
+		REQUIRE_FALSE(polymarket::should_retry(res.error(), {}));
+	}
 	{
 		LoopbackServer srv(http_response(429, R"({"error":"slow down"})"));
 		polymarket::us::Client c(srv.origin(), srv.origin());
-		const auto res = c.get_health();
+		const polymarket::Result<std::string> res = c.get_health();
 		REQUIRE_FALSE(res);
 		REQUIRE(res.error().code() == polymarket::ErrorCode::RateLimitError);
 		REQUIRE(res.error().http_status() == 429);
@@ -912,7 +925,7 @@ TEST_CASE("US HTTP client preserves status codes and ErrorCode categories",
 		LoopbackServer srv(http_response(401, R"({"error":"unauthorized"})"));
 		polymarket::us::Client c(srv.origin(), srv.origin());
 		REQUIRE(c.set_credentials(dummy_credentials()));
-		const auto res = c.get_balance();
+		const polymarket::Result<std::string> res = c.get_balance();
 		REQUIRE_FALSE(res);
 		REQUIRE(res.error().code() == polymarket::ErrorCode::AuthError);
 		REQUIRE(res.error().http_status() == 401);
@@ -920,7 +933,7 @@ TEST_CASE("US HTTP client preserves status codes and ErrorCode categories",
 	{
 		LoopbackServer srv(http_response(404, R"({"error":"missing"})"));
 		polymarket::us::Client c(srv.origin(), srv.origin());
-		const auto res = c.get_market("missing");
+		const polymarket::Result<std::string> res = c.get_market("missing");
 		REQUIRE_FALSE(res);
 		REQUIRE(res.error().code() == polymarket::ErrorCode::NotFoundError);
 		REQUIRE(res.error().http_status() == 404);

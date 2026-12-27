@@ -241,6 +241,8 @@ Result<SignableOrderV2> OrderBuilder<Limit>::build_v2() const try {
 Result<SignableOrder> OrderBuilder<Market>::build() const try {
 	if (!side_.has_value())
 		return std::unexpected(Error::validation("Order side is required"));
+	if (post_only_.value_or(false))
+		return std::unexpected(Error::validation("Market orders cannot be post_only"));
 	const Result<Amounts> amounts =
 		compute_market_amounts(side_, amount_, is_usdc_, price_, tick_size_);
 	if (!amounts)
@@ -255,6 +257,8 @@ Result<SignableOrder> OrderBuilder<Market>::build() const try {
 Result<SignableOrderV2> OrderBuilder<Market>::build_v2() const try {
 	if (!side_.has_value())
 		return std::unexpected(Error::validation("Order side is required"));
+	if (post_only_.value_or(false))
+		return std::unexpected(Error::validation("Market orders cannot be post_only"));
 	const Result<Amounts> amounts =
 		compute_market_amounts(side_, amount_, is_usdc_, price_, tick_size_);
 	if (!amounts)

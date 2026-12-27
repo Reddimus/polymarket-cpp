@@ -27,7 +27,7 @@ enum class ErrorCode : std::uint8_t {
 	WebSocketError,	 ///< WebSocket-specific error
 	TimeoutError,	 ///< Request timeout
 	NotFoundError,	 ///< Resource not found (HTTP 404)
-	BadRequestError, ///< Bad request (HTTP 400)
+	BadRequestError, ///< Bad request (other HTTP 4xx)
 	InternalError,	 ///< Internal SDK error
 };
 
@@ -147,9 +147,6 @@ public:
 	[[nodiscard]] static Error from_http_status(int status, std::string msg) {
 		ErrorCode code = ErrorCode::None;
 		switch (status) {
-			case 400:
-				code = ErrorCode::BadRequestError;
-				break;
 			case 401:
 			case 403:
 				code = ErrorCode::AuthError;
@@ -163,6 +160,8 @@ public:
 			default:
 				if (status >= 500) {
 					code = ErrorCode::ServerError;
+				} else if (status >= 400) {
+					code = ErrorCode::BadRequestError;
 				} else {
 					code = ErrorCode::NetworkError;
 				}
