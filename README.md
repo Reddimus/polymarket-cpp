@@ -185,15 +185,13 @@ licenses are installed cleanly alongside the SDK.
 ### Homebrew & vcpkg
 
 - **Homebrew (macOS)** installs `polymarket-us-cli` and the CMake SDK headers and libraries.
+  Review [the formula](https://github.com/Reddimus/polymarket-cpp/blob/main/Formula/polymarket-cpp.rb)
+  first. On Homebrew 6 and later, installing by full name trusts only that formula.
 
   ```sh
   brew tap reddimus/polymarket-cpp https://github.com/Reddimus/polymarket-cpp.git
-  brew install polymarket-cpp
+  brew install reddimus/polymarket-cpp/polymarket-cpp
   ```
-
-  If Homebrew asks for trust, review
-  [the formula](https://github.com/Reddimus/polymarket-cpp/blob/main/Formula/polymarket-cpp.rb), run
-  `brew trust --formula reddimus/polymarket-cpp/polymarket-cpp`, then retry the install.
 
 - **vcpkg:** Root `vcpkg.json` and the port overlay under `ports/polymarket-cpp/` + `versions/`
   wire `openssl`, `curl`, and `libwebsockets` for Linux, macOS, and Windows.
