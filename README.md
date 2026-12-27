@@ -54,6 +54,8 @@ After building (or installing via Homebrew), inspect live public Polymarket US m
 
 Pass `--help` to view all public explorer commands and the authenticated JSON stdin/stdout protocol
 documented in [docs/authentication.md](docs/authentication.md).
+The US SDK and CLI accept `get_account` as an alias for `get_balance`. Both return the
+[account balances](https://docs.polymarket.us/api-reference/account/get-account-balances) response.
 
 ---
 
@@ -190,6 +192,8 @@ licenses are installed cleanly alongside the SDK.
 ---
 
 ## Building, Testing & Quality Gates
+
+[Build and test from source on Windows 11 or Ubuntu under WSL 2](CONTRIBUTING.md#windows-11-and-ubuntu-on-wsl).
 
 Requires CMake 3.31+, a C++23 compiler (GCC 13+, Clang 18+ with libc++, Clang 19+ with libstdc++,
 Apple Clang, or MSVC 2022+), OpenSSL 3+, libcurl 7.85+ (thread-safe init), libwebsockets, and

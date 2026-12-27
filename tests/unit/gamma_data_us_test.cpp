@@ -454,6 +454,10 @@ TEST_CASE("Polymarket US client decodes typed markets, events, orderbook, accoun
 	REQUIRE(book->bids.front().price.value == "0.52");
 	REQUIRE(book->asks.front().quantity == "50");
 
+	const auto account = client.get_account();
+	REQUIRE(account);
+	REQUIRE(account->contains("\"balances\""));
+
 	const auto bal = client.get_balance_typed();
 	REQUIRE(bal);
 	REQUIRE(bal->front().available == "1000.00");

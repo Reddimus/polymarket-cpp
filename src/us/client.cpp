@@ -584,9 +584,7 @@ Result<std::string> Client::get_balance() {
 }
 
 Result<std::string> Client::get_account() {
-	if (!impl_)
-		return std::unexpected(Error::validation("Client moved-from"));
-	return impl_->authed_request(http::Method::GET, "/v1/account", "");
+	return get_balance();
 }
 
 // ----- Typed Response Parsers & Methods -----

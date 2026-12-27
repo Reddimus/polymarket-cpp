@@ -388,14 +388,6 @@ bool load_credentials(const std::string& path, pm::us::Credentials& out, std::st
 
 // ----- Command dispatchers ---------------------------------------------------
 
-int cmd_get_account(pm::us::Client& c) {
-	pm::Result<std::string> r = c.get_account();
-	if (!r.has_value())
-		return emit_err(classify_error(r.error().message(), r.error().code()), r.error().message());
-	emit_ok(wrap_body(*r));
-	return 0;
-}
-
 int cmd_get_balance(pm::us::Client& c) {
 	pm::Result<std::string> r = c.get_balance();
 	if (!r.has_value())
@@ -657,9 +649,7 @@ int main(int argc, char** argv) {
 	}();
 	const glz_node& params = (params_ptr && params_ptr->is_object()) ? *params_ptr : kEmptyParams;
 
-	if (cmd == "get_account")
-		return cmd_get_account(client);
-	if (cmd == "get_balance")
+	if (cmd == "get_balance" || cmd == "get_account")
 		return cmd_get_balance(client);
 	if (cmd == "get_positions")
 		return cmd_get_positions(client);

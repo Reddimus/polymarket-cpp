@@ -10,6 +10,9 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **US account reads:** Keep `get_account` as an alias for `get_balance` in the SDK
+  and CLI. Both use the documented `GET /v1/account/balances` endpoint. The previous
+  `/v1/account` request returned HTTP 404.
 - **CLOB L2 HMAC authentication:** Decode both URL-safe (`-_`) and standard
   (`+/`) base64 API secrets in `crypto::generate_l2_signature()`,
   `clob::Client::authenticate()`, and `clob::Client::set_builder_credentials()`,

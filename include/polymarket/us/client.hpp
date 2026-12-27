@@ -183,7 +183,7 @@ public:
 	/// Get balance
 	[[nodiscard]] Result<std::string> get_balance();
 
-	/// Get account info
+	/// Compatibility alias for get_balance(). Returns the raw account balances JSON.
 	[[nodiscard]] Result<std::string> get_account();
 
 	// ----- Typed Endpoints (Glaze-decoded) -----
