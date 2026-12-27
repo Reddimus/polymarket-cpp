@@ -1,8 +1,10 @@
 /// @file crypto_test.cpp
 /// @brief Unit tests for cryptographic primitives
 
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cstdint>
 
 #include "polymarket/crypto/ed25519.hpp"
 #include "polymarket/crypto/hmac.hpp"
@@ -128,7 +130,8 @@ TEST_CASE("secp256k1 signing", "[crypto][secp256k1]") {
 		auto signer_addr = key->address();
 		REQUIRE(signer_addr.has_value());
 
-		for (std::uint8_t fill : {0x00, 0x01, 0x42, 0x7f, 0x80, 0xfe, 0xff}) {
+		constexpr std::array<std::uint8_t, 7> fills{0x00, 0x01, 0x42, 0x7f, 0x80, 0xfe, 0xff};
+		for (const std::uint8_t fill : fills) {
 			Keccak256Hash hash;
 			std::fill(hash.begin(), hash.end(), fill);
 

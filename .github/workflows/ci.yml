@@ -183,14 +183,18 @@ jobs:
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\.vcpkg-cache,readwrite
     steps:
       - uses: actions/checkout@v6
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        with:
-          arch: x64
 
-      - name: Identify MSVC toolchain
+      - name: Initialize x64 MSVC and identify the compiler
         id: msvc
         shell: pwsh
         run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          # Ninja invokes the compiler, linker and Windows SDK tools directly.
+          foreach ($name in 'PATH', 'INCLUDE', 'LIB', 'LIBPATH') {
+            "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
+          }
           $cl = Get-Item (Get-Command cl.exe).Source
           $version = $cl.VersionInfo.FileVersionRaw
           $hash = (Get-FileHash $cl.FullName -Algorithm SHA256).Hash.Substring(0, 16)
