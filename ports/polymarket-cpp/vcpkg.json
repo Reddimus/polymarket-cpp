@@ -1,6 +1,6 @@
 {
   "name": "polymarket-cpp",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "C++23 SDK for Polymarket US, CLOB V2/V3, Gamma, and Data API v2",
   "homepage": "https://github.com/Reddimus/polymarket-cpp",
   "license": "MIT",

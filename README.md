@@ -165,7 +165,7 @@ int main() {
 include(FetchContent)
 FetchContent_Declare(polymarket_cpp
     GIT_REPOSITORY https://github.com/Reddimus/polymarket-cpp.git
-    GIT_TAG v0.6.0)
+    GIT_TAG v0.6.1)
 FetchContent_MakeAvailable(polymarket_cpp)
 target_link_libraries(your_target PRIVATE polymarket::polymarket)
 ```
@@ -173,7 +173,7 @@ target_link_libraries(your_target PRIVATE polymarket::polymarket)
 ### Installed Package (`find_package`)
 
 ```cmake
-find_package(polymarket 0.6.0 CONFIG REQUIRED)
+find_package(polymarket 0.6.1 CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE polymarket::polymarket)
 ```
 
@@ -184,8 +184,15 @@ licenses are installed cleanly alongside the SDK.
 
 ### Homebrew & vcpkg
 
-- **Homebrew (macOS):** `Formula/polymarket-cpp.rb` installs both `polymarket-us-cli` and the CMake
-  SDK headers/libraries (`brew tap reddimus/polymarket-cpp && brew install polymarket-cpp`).
+- **Homebrew (macOS)** installs `polymarket-us-cli` and the CMake SDK headers and libraries.
+  Review [the formula](https://github.com/Reddimus/polymarket-cpp/blob/main/Formula/polymarket-cpp.rb)
+  first. On Homebrew 6 and later, installing by full name trusts only that formula.
+
+  ```sh
+  brew tap reddimus/polymarket-cpp https://github.com/Reddimus/polymarket-cpp.git
+  brew install reddimus/polymarket-cpp/polymarket-cpp
+  ```
+
 - **vcpkg:** Root `vcpkg.json` and the port overlay under `ports/polymarket-cpp/` + `versions/`
   wire `openssl`, `curl`, and `libwebsockets` for Linux, macOS, and Windows.
 
