@@ -74,9 +74,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if data.startswith(b"{"):
                     item = json.loads(data)
                     self.server.subscriptions.append(item)
-                    # Acknowledge the final queued frame only after recording it.
-                    if "subscribe" in item or item.get("operation") == "unsubscribe":
-                        self.connection.sendall(frame(1, b'{"event_type":"subscriptions_received"}'))
+                    # The US probe queues one subscription. Both CLOB probes end with an unsubscribe.
+                    if self.path == "/v1/ws/markets" and "subscribe" in item:
+                        self.connection.sendall(frame(1, b'{"event_type":"subscribed"}'))
+                    elif item.get("operation") == "unsubscribe":
+                        self.connection.sendall(frame(1, b'{"event_type":"unsubscribed"}'))
         except (BrokenPipeError, ConnectionResetError, socket.timeout):
             pass
         self.close_connection = True

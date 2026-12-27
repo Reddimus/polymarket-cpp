@@ -430,7 +430,7 @@ TEST_CASE("Polymarket US get_markets encodes every filter without recursing",
 	f.offset = 0;
 	f.cursor = "abc";
 
-	const auto result = client.get_markets(f);
+	const polymarket::Result<std::string> result = client.get_markets(f);
 	REQUIRE(result);
 	REQUIRE(*result == R"({"markets":[]})");
 	REQUIRE(server.targets() ==

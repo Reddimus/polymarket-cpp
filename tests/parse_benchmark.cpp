@@ -194,8 +194,9 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 
-	const double glaze_ms = glaze_total.count() / 1e6;
-	const double us_per_op = (glaze_total.count() / 1e3) / iterations;
+	const double total_ns = static_cast<double>(glaze_total.count());
+	const double glaze_ms = total_ns / 1e6;
+	const double us_per_op = (total_ns / 1e3) / iterations;
 
 	std::printf("parse_benchmark: payload=%zuB iters=%d levels=%zu/parse\n", payload.size(),
 				iterations, kExpectedLevelsPerParse);

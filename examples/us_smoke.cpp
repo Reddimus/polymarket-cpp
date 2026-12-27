@@ -25,16 +25,19 @@
 #include <polymarket/us/client.hpp>
 #include <sstream>
 #include <string>
+#include <utility>
+
+#include "environment.hpp"
 
 namespace {
 
 std::string env_or_die(const char* name) {
-	const char* v = std::getenv(name);
-	if (!v || !*v) {
+	std::optional<std::string> value = examples::read_environment(name);
+	if (!value || value->empty()) {
 		std::cerr << "FATAL: env var " << name << " is required\n";
 		std::exit(1);
 	}
-	return v;
+	return std::move(*value);
 }
 
 std::string load_secret_file(const std::string& path) {

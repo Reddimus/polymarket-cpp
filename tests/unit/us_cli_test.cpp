@@ -24,11 +24,11 @@
 // POSIX uses ``popen``/``pclose`` and ``WEXITSTATUS`` from <sys/wait.h>.
 // MSVC ships the same primitives renamed to ``_popen``/``_pclose``;
 // the integer return from ``_pclose`` is already the exit code (no
-// WEXITSTATUS wrapper needed). ``getpid`` lives in <process.h> on
-// Windows but ``::getpid`` is also a Windows ``CRT`` alias for
-// ``_getpid`` if we include <process.h>. Aliases below normalise both.
+// WEXITSTATUS wrapper needed). Use the native _getpid spelling to
+// avoid the deprecated POSIX alias on Windows.
 #if defined(_WIN32)
 #include <process.h>
+#define getpid _getpid
 #define popen _popen
 #define pclose _pclose
 #define WEXITSTATUS(x) (x)
