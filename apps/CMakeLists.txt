@@ -10,6 +10,7 @@
 # Migrated from nlohmann_json v3.11.3 on 2026-05-11.
 
 add_executable(polymarket_us_cli polymarket_us_cli.cpp)
+polymarket_set_warnings(polymarket_us_cli)
 target_link_libraries(polymarket_us_cli
     PRIVATE polymarket glaze::glaze)
 target_compile_features(polymarket_us_cli PRIVATE cxx_std_23)

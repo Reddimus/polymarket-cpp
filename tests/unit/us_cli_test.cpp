@@ -24,11 +24,11 @@
 // POSIX uses ``popen``/``pclose`` and ``WEXITSTATUS`` from <sys/wait.h>.
 // MSVC ships the same primitives renamed to ``_popen``/``_pclose``;
 // the integer return from ``_pclose`` is already the exit code (no
-// WEXITSTATUS wrapper needed). ``getpid`` lives in <process.h> on
-// Windows but ``::getpid`` is also a Windows ``CRT`` alias for
-// ``_getpid`` if we include <process.h>. Aliases below normalise both.
+// WEXITSTATUS wrapper needed). Use the native _getpid spelling to
+// avoid the deprecated POSIX alias on Windows.
 #if defined(_WIN32)
 #include <process.h>
+#define getpid _getpid
 #define popen _popen
 #define pclose _pclose
 #define WEXITSTATUS(x) (x)
@@ -102,7 +102,7 @@ CliRun run_cli(const std::string& args, const std::string& stdin_text,
 	REQUIRE(p != nullptr);
 	std::ostringstream out;
 	std::array<char, 4096> buf{};
-	while (std::fgets(buf.data(), buf.size(), p) != nullptr)
+	while (std::fgets(buf.data(), static_cast<int>(buf.size()), p) != nullptr)
 		out << buf.data();
 	int rc = ::pclose(p);
 	std::filesystem::remove(stdin_path);
@@ -216,8 +216,8 @@ TEST_CASE("polymarket-us-cli get_order requires order_id", "[us_cli][get_order][
 #ifdef POLYMARKET_US_CLI_PATH
 TEST_CASE("CLI invalid optional order values fail before network", "[us_cli][validation]") {
 	const std::filesystem::path credentials = make_synthetic_creds_file();
-	for (const std::string& invalid : {R"("post_only":"true")", R"("expiration":1e30)",
-									   R"("expiration":1.5)", R"("manual_order_indicator":123)"}) {
+	for (const std::string invalid : {R"("post_only":"true")", R"("expiration":1e30)",
+									  R"("expiration":1.5)", R"("manual_order_indicator":123)"}) {
 		const std::string input =
 			R"({"command":"place_order","params":{"market_id":"fixture","side":"buy","type":"limit","price":"0.5","size":"1",)" +
 			invalid + "}}";

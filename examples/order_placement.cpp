@@ -4,20 +4,23 @@
 /// Demonstrates configuring credentials and constructing a CLOB V2 SignableOrderV2
 /// without posting live orders. For regulated US trading, see `examples/us_smoke.cpp`.
 
-#include <cstdlib>
 #include <iostream>
 #include <polymarket/clob/client.hpp>
 #include <polymarket/crypto/secp256k1.hpp>
+#include <utility>
+
+#include "environment.hpp"
 
 int main() {
 	using namespace polymarket;
 	using namespace polymarket::clob;
 	using namespace polymarket::crypto;
 
-	const char* api_key = std::getenv("POLYMARKET_API_KEY");
-	const char* api_secret = std::getenv("POLYMARKET_API_SECRET");
-	const char* api_passphrase = std::getenv("POLYMARKET_PASSPHRASE");
-	const char* signer_address = std::getenv("POLYMARKET_ADDRESS");
+	std::optional<std::string> api_key = examples::read_environment("POLYMARKET_API_KEY");
+	std::optional<std::string> api_secret = examples::read_environment("POLYMARKET_API_SECRET");
+	std::optional<std::string> api_passphrase = examples::read_environment("POLYMARKET_PASSPHRASE");
+	const std::optional<std::string> signer_address =
+		examples::read_environment("POLYMARKET_ADDRESS");
 
 	if (!api_key || !api_secret || !api_passphrase || !signer_address) {
 		std::cerr << "Set environment variables: POLYMARKET_API_KEY, "
@@ -33,9 +36,10 @@ int main() {
 	}
 	Client& client = *client_result;
 
-	ApiKeyCredentials creds{
-		.api_key = api_key, .api_secret = api_secret, .api_passphrase = api_passphrase};
-	const Address signer = Address::from_hex(signer_address);
+	ApiKeyCredentials creds{.api_key = std::move(*api_key),
+							.api_secret = std::move(*api_secret),
+							.api_passphrase = std::move(*api_passphrase)};
+	const Address signer = Address::from_hex(*signer_address);
 	const Result<void> auth = client.authenticate(creds, signer);
 	if (!auth) {
 		std::cerr << "Authentication failed: " << auth.error().message() << "\n";

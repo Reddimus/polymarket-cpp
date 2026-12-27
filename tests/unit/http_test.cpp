@@ -399,7 +399,7 @@ TEST_CASE("CLOB typed metadata accepts numeric fee rates and preserves token IDs
 	REQUIRE(risk->neg_risk);
 }
 TEST_CASE("CLOB price fields fail explicitly on malformed data", "[http][clob]") {
-	for (const std::string body :
+	for (const std::string& body :
 		 {std::string("{}"),
 		  std::string(R"({"price":"invalid","mid":"invalid","spread":"invalid"})"),
 		  std::string(R"({"price":"0.5","mid":"0.5","spread":"0.1"} trailing)")}) {
@@ -562,7 +562,7 @@ TEST_CASE("CLOB V2 REST endpoints serialize Glaze payloads and decode responses"
 				200,
 				R"({"market":"0x1234","asset_id":"42","timestamp":"1700000000","hash":"abc","bids":[{"price":"0.45","size":"10"}],"asks":[{"price":"0.55","size":"20"}],"neg_risk":true})"));
 			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
-			const auto b = c->order_book({.token_id = tok});
+			const auto b = c->order_book({.token_id = tok, .side = {}});
 			REQUIRE(b);
 			REQUIRE(b->bids.size() == 1);
 			REQUIRE(b->asks.size() == 1);
@@ -582,7 +582,7 @@ TEST_CASE("CLOB V2 REST endpoints serialize Glaze payloads and decode responses"
 			const auto m = c->midpoints({{.token_id = tok}});
 			REQUIRE(m);
 			REQUIRE(m->front().mid == polymarket::Decimal("0.50"));
-			const auto s = c->spreads({{.token_id = tok}});
+			const auto s = c->spreads({{.token_id = tok, .side = {}}});
 			REQUIRE(s);
 			REQUIRE(s->front().spread == polymarket::Decimal("0.50"));
 		}
@@ -590,8 +590,10 @@ TEST_CASE("CLOB V2 REST endpoints serialize Glaze payloads and decode responses"
 			LoopbackServer srv(http_response(
 				200, R"({"history":[{"t":1700000000,"p":"0.45"},{"t":1700000060,"p":"0.47"}]})"));
 			auto c = polymarket::clob::Client::create({.base_url = srv.origin()});
-			const auto h =
-				c->price_history({.token_id = tok, .interval = polymarket::clob::Interval::OneDay});
+			polymarket::clob::PriceHistoryRequest request;
+			request.token_id = tok;
+			request.interval = polymarket::clob::Interval::OneDay;
+			const auto h = c->price_history(request);
 			REQUIRE(h);
 			REQUIRE(h->history.size() == 2);
 		}
@@ -694,8 +696,10 @@ TEST_CASE("CLOB V2 REST endpoints serialize Glaze payloads and decode responses"
 				R"({"balance":"250.5","allowances":{"0xE111180000d2663C0091e4f400237545B87B996B":"1000.0"}})"));
 			auto c = polymarket::clob::Client::create({.base_url = srv.origin() + "/"});
 			REQUIRE(c->authenticate({"k", "AA==", "p"}, *signer));
-			const auto ba = c->balance_allowance(
-				{.asset_type = polymarket::clob::AssetType::Conditional, .token_id = tok});
+			const auto ba =
+				c->balance_allowance({.asset_type = polymarket::clob::AssetType::Conditional,
+									  .token_id = tok,
+									  .signature_type = {}});
 			REQUIRE(ba);
 			REQUIRE(ba->balance == polymarket::Decimal("250.5"));
 			REQUIRE(ba->allowance == polymarket::Decimal("1000"));

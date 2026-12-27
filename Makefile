@@ -8,7 +8,7 @@ CLANG_FORMAT ?= clang-format
 DOXYGEN ?= doxygen
 NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
-.PHONY: all build test lint format pre-commit install-hooks clean configure configure-debug debug release consumers docs tidy bench fuzz help
+.PHONY: all build test lint format pre-commit install-hooks clean configure configure-debug configure-tidy debug release consumers docs tidy bench fuzz help
 
 # Default target
 all: build
@@ -33,7 +33,8 @@ release: configure
 
 # Run tests
 test: build
-	@cd $(BUILD_DIR) && ctest --output-on-failure
+	@ctest --test-dir "$(BUILD_DIR)" --output-on-failure --no-tests=error \
+		--parallel "$(or $(CTEST_PARALLEL_LEVEL),$(NPROC))"
 
 SOURCES := $(shell find src include tests examples apps benchmarks 2>/dev/null -type f \( -name '*.cpp' -o -name '*.hpp' \))
 lint:
@@ -60,11 +61,13 @@ install-hooks:
 docs:
 	@$(DOXYGEN) docs/Doxyfile
 
-# Run clang-tidy on library targets
-tidy:
+# Share the library compilation database with the parallel clang-tidy runner.
+configure-tidy:
 	@$(CMAKE) -S . -B build-tidy -DCMAKE_BUILD_TYPE=Debug -DPOLYMARKET_ENABLE_CLANG_TIDY=ON \
 		-DPOLYMARKET_BUILD_TESTS=OFF -DPOLYMARKET_BUILD_EXAMPLES=OFF -DPOLYMARKET_BUILD_APPS=OFF \
 		-DPOLYMARKET_ENABLE_LTO=OFF $(CMAKE_ARGS)
+
+tidy: configure-tidy
 	@$(CMAKE) --build build-tidy -j$(NPROC)
 
 # Build and dry-run Google Benchmark suite

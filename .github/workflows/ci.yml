@@ -10,12 +10,20 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
+    env: &release-env
+      CMAKE_GENERATOR: Ninja
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 500M
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
@@ -24,20 +32,41 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config clang-format-18 \
+            build-essential cmake ninja-build ccache pkg-config clang-format-18 \
             libcurl4-openssl-dev libssl-dev libwebsockets-dev
 
-      - name: Build
-        run: make build CMAKE_ARGS="-DPOLYMARKET_WARNINGS_AS_ERRORS=ON"
+      - &compiler-cache
+        name: Cache Release objects
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: ccache-v1-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Test
-        run: make test
+      - &release-build
+        name: Build
+        run: |
+          ccache --zero-stats
+          make build CMAKE_ARGS="-DPOLYMARKET_WARNINGS_AS_ERRORS=ON"
+
+      - &release-test
+        name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel 4
 
       - name: Benchmark dry-run
         run: make bench
 
-      - name: Consumer builds
+      - &consumer-builds
+        name: Consumer builds
+        # Keep each mktemp build isolated but inside CCACHE_BASEDIR.
+        env:
+          TMPDIR: ${{ github.workspace }}/build
         run: make consumers
+
+      - &cache-stats
+        name: Compiler cache statistics
+        if: always()
+        run: ccache --show-stats
 
       - name: Lint
         run: make lint CLANG_FORMAT=clang-format-18
@@ -76,7 +105,7 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
-        run: ctest --test-dir build-debug --output-on-failure
+        run: ctest --test-dir build-debug --output-on-failure --no-tests=error --parallel 2
 
   clang-tidy:
     runs-on: ubuntu-24.04
@@ -92,12 +121,20 @@ jobs:
             libc++-18-dev libc++abi-18-dev \
             libcurl4-openssl-dev libssl-dev libwebsockets-dev
 
-      - name: Compile libraries with clang-tidy-18
+      - name: Configure library compilation database
         run: >-
-          make tidy CMAKE_ARGS="-DCMAKE_C_COMPILER=clang-18
+          make configure-tidy CMAKE_ARGS="-DCMAKE_C_COMPILER=clang-18
           -DCMAKE_CXX_COMPILER=clang++-18
           -DCMAKE_CXX_FLAGS=-stdlib=libc++
           -DPOLYMARKET_CLANG_TIDY_EXECUTABLE=/usr/bin/clang-tidy-18"
+
+      - name: Run clang-tidy across library sources
+        shell: bash
+        run: |
+          # Start the largest clients first to keep all four workers busy.
+          find src -name '*.cpp' -printf '%s %p\0' |
+            sort -zrn | cut -z -d ' ' -f 2- |
+            xargs -0 -n 1 -P 4 -t clang-tidy-18 -p build-tidy --warnings-as-errors='*'
 
   fuzz-corpus-replay:
     runs-on: ubuntu-24.04
@@ -124,51 +161,97 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
+    env: *release-env
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
       - name: Install dependencies
         run: |
-          brew install pkg-config curl openssl libwebsockets
+          brew install ninja ccache pkg-config curl openssl libwebsockets
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl)/lib/pkgconfig:$(brew --prefix libwebsockets)/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
           echo "CMAKE_PREFIX_PATH=$(brew --prefix openssl);$(brew --prefix curl);$(brew --prefix libwebsockets)" >> "$GITHUB_ENV"
 
-      - name: Build
-        run: make build CMAKE_ARGS="-DPOLYMARKET_WARNINGS_AS_ERRORS=ON"
-
-      - name: Test
-        run: make test
-
-      - name: Consumer builds
-        run: make consumers
+      - *compiler-cache
+      - *release-build
+      - *release-test
+      - *consumer-builds
+      - *cache-stats
 
   build-windows:
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      VCPKG_TARGET_TRIPLET: x64-windows
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\.vcpkg-cache,readwrite
     steps:
       - uses: actions/checkout@v6
 
-      - name: Configure with vcpkg manifest
+      - name: Initialize x64 MSVC and identify the compiler
+        id: msvc
         shell: pwsh
         run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          # Ninja invokes the compiler, linker and Windows SDK tools directly.
+          foreach ($name in 'PATH', 'INCLUDE', 'LIB', 'LIBPATH') {
+            "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
+          }
+          $cl = Get-Item (Get-Command cl.exe).Source
+          $version = $cl.VersionInfo.FileVersionRaw
+          $hash = (Get-FileHash $cl.FullName -Algorithm SHA256).Hash.Substring(0, 16)
+          Write-Host "MSVC $version ($hash)"
+          "compiler=$version-$hash" >> $env:GITHUB_OUTPUT
+
+      - name: Restore vcpkg binaries
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-v1-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.msvc.outputs.compiler }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'triplets/**') }}
+          restore-keys: vcpkg-v1-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.msvc.outputs.compiler }}-
+
+      - name: Install vcpkg manifest
+        shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.vcpkg-cache.outputs.cache-hit || 'false' }}
+        run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
+          $archives = @(Get-ChildItem .vcpkg-cache -Recurse -Filter *.zip).Count
+          Write-Host "Exact cache hit: $env:CACHE_HIT; $archives binary archives restored"
           $baseline = (Get-Content vcpkg.json | ConvertFrom-Json).'builtin-baseline'
           git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --quiet --depth 1 origin $baseline
           git -C "$env:VCPKG_INSTALLATION_ROOT" checkout --quiet --detach $baseline
           & "$env:VCPKG_INSTALLATION_ROOT/bootstrap-vcpkg.bat" -disableMetrics
-          cmake -S . -B build `
+          # vcpkg reports the number of ABI-compatible packages actually restored.
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install --triplet $env:VCPKG_TARGET_TRIPLET `
+            "--x-install-root=$env:GITHUB_WORKSPACE/build/vcpkg_installed"
+
+      - name: Save vcpkg binaries before configuring the SDK
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Ninja Multi-Config" `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TARGET_TRIPLET" `
+            -DVCPKG_MANIFEST_INSTALL=OFF `
             -DPOLYMARKET_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         shell: pwsh
-        run: cmake --build build --config Release -j
+        run: cmake --build build --config Release --parallel 4
 
       - name: Test
         shell: pwsh
-        run: ctest --test-dir build --output-on-failure -C Release
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error --parallel 4
 
   markdown-lint:
     runs-on: ubuntu-latest

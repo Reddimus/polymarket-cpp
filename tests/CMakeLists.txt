@@ -32,6 +32,7 @@ add_executable(polymarket_tests
     unit/fuzz_corpus_replay_test.cpp
     unit/property_test.cpp
 )
+polymarket_set_warnings(polymarket_tests)
 
 target_link_libraries(polymarket_tests PRIVATE
     polymarket_core
@@ -71,6 +72,7 @@ catch_discover_tests(polymarket_tests PROPERTIES TIMEOUT 30)
 
 # Semantic benchmark; timing is enforced only for optimized, unsanitized builds.
 add_executable(polymarket_parse_benchmark parse_benchmark.cpp)
+polymarket_set_warnings(polymarket_parse_benchmark)
 target_link_libraries(polymarket_parse_benchmark PRIVATE
     polymarket_core
     polymarket_crypto
@@ -79,21 +81,21 @@ target_link_libraries(polymarket_parse_benchmark PRIVATE
 target_compile_features(polymarket_parse_benchmark PRIVATE cxx_std_23)
 add_test(NAME polymarket_parse_benchmark
          COMMAND polymarket_parse_benchmark
-                 $<$<OR:$<CONFIG:Debug>,$<BOOL:${POLYMARKET_ENABLE_SANITIZERS}>,$<BOOL:${POLYMARKET_ENABLE_THREAD_SANITIZER}>,$<BOOL:${POLYMARKET_BUILD_FUZZERS}>>:--no-timing>)
-# Generous 30s wall-clock timeout. The benchmark itself completes in
-# ~0.1s; the timeout exists to fail-fast on a pathological regression
-# (e.g., quadratic parse) rather than hang CI for 6 hours.
-set_tests_properties(polymarket_parse_benchmark PROPERTIES TIMEOUT 30)
+                 $<$<OR:$<NOT:$<CONFIG:Release>>,$<BOOL:${POLYMARKET_ENABLE_SANITIZERS}>,$<BOOL:${POLYMARKET_ENABLE_THREAD_SANITIZER}>,$<BOOL:${POLYMARKET_BUILD_FUZZERS}>>:--no-timing>)
+# Keep parallel tests from competing with the Release timing guard for CPU.
+set_tests_properties(polymarket_parse_benchmark PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 
 add_executable(polymarket_wide_math_tests unit/wide_math_test.cpp)
+polymarket_set_warnings(polymarket_wide_math_tests)
 target_link_libraries(polymarket_wide_math_tests PRIVATE Catch2::Catch2WithMain)
 target_compile_features(polymarket_wide_math_tests PRIVATE cxx_std_23)
 target_compile_definitions(polymarket_wide_math_tests PRIVATE
     POLYMARKET_WIDE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wide-math.tsv")
-catch_discover_tests(polymarket_wide_math_tests)
+catch_discover_tests(polymarket_wide_math_tests PROPERTIES TIMEOUT 30)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_executable(polymarket_ws_probe ws_probe.cpp)
+polymarket_set_warnings(polymarket_ws_probe)
 target_link_libraries(polymarket_ws_probe PRIVATE polymarket::polymarket)
 add_test(NAME polymarket_ws_loopback
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_ws_loopback.py"
@@ -102,9 +104,11 @@ set_tests_properties(polymarket_ws_loopback PROPERTIES TIMEOUT 90)
 
 # Manual public-read check; never registered as a network-dependent test.
 add_executable(polymarket_public_probe consumer/main.cpp)
+polymarket_set_warnings(polymarket_public_probe)
 target_link_libraries(polymarket_public_probe PRIVATE polymarket::polymarket)
 
 if(UNIX)
     add_test(NAME polymarket_install_hooks
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/test_install_hooks.py")
+    set_tests_properties(polymarket_install_hooks PROPERTIES TIMEOUT 30)
 endif()

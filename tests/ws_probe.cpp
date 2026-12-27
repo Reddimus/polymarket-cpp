@@ -11,7 +11,7 @@
 #include <polymarket/us/ws/subscriber.hpp>
 #include <stdexcept>
 #include <string>
-#include <thread>
+#include <string_view>
 #include <type_traits>
 
 using namespace std::chrono_literals;
@@ -21,22 +21,25 @@ struct TlsExitState {
 	std::condition_variable cv;
 	bool ready{false};
 	std::atomic<bool> started{false};
-	std::promise<void> exited;
 };
 
+// Native pthread workers can lack the thread-exit promise state used by libc++.
+// Signal directly from TLS cleanup, after the service loop has returned.
 template <class ClientPtr>
 struct DestroyAndSignal {
-	std::shared_ptr<TlsExitState> shared;
+	std::promise<void> exited;
 	ClientPtr other;
 	~DestroyAndSignal() noexcept {
 		other.reset();
-		if (shared)
-			shared->exited.set_value();
+		exited.set_value();
 	}
 };
 
 template <class Factory>
 int exercise(Factory factory, std::string_view mode) {
+	std::promise<void> complete;
+	std::future<void> completed = complete.get_future();
+	std::atomic<int> messages = 0;
 	auto client = factory();
 	if (mode == "move") {
 		if (!client->connect())
@@ -55,6 +58,17 @@ int exercise(Factory factory, std::string_view mode) {
 			client->disconnect();
 		}
 	} else if (mode == "subscribe") {
+		client->on_message([&](const auto& message) {
+			if constexpr (std::is_same_v<typename decltype(client)::element_type,
+										 polymarket::us::ws::Subscriber>) {
+				if (message == R"({"event_type":"subscribed"})")
+					complete.set_value();
+			} else if (const polymarket::clob::MarketEvent* event =
+						   std::get_if<polymarket::clob::MarketEvent>(&message);
+					   event && event->event_type == "unsubscribed") {
+				complete.set_value();
+			}
+		});
 		if (!client->connect())
 			return 14;
 		if constexpr (std::is_same_v<typename decltype(client)::element_type,
@@ -69,7 +83,8 @@ int exercise(Factory factory, std::string_view mode) {
 				client->subscribe_user())
 				return 18;
 		}
-		std::this_thread::sleep_for(100ms);
+		if (completed.wait_for(3s) != std::future_status::ready)
+			return 26;
 		client->disconnect();
 	} else if (mode == "tls_exit") {
 		using ClientPtr = decltype(client);
@@ -77,8 +92,7 @@ int exercise(Factory factory, std::string_view mode) {
 		if (!backup->connect())
 			return 23;
 		const std::shared_ptr<TlsExitState> state = std::make_shared<TlsExitState>();
-		std::future<void> exited_future = state->exited.get_future();
-		client->on_message([state, &client, &backup](const auto&) {
+		client->on_message([state, &client, &backup, &complete](const auto&) {
 			if (state->started.exchange(true, std::memory_order_acq_rel))
 				return;
 			ClientPtr to_destroy;
@@ -89,7 +103,8 @@ int exercise(Factory factory, std::string_view mode) {
 				to_destroy = std::move(client);
 				to_retire = std::move(backup);
 			}
-			thread_local DestroyAndSignal<ClientPtr> cleanup{state, std::move(to_retire)};
+			thread_local DestroyAndSignal<ClientPtr> cleanup{std::move(complete),
+															 std::move(to_retire)};
 			(void)cleanup;
 			to_destroy.reset();
 		});
@@ -101,7 +116,7 @@ int exercise(Factory factory, std::string_view mode) {
 		state->cv.notify_all();
 		if (!connected)
 			return 25;
-		if (exited_future.wait_for(5s) != std::future_status::ready)
+		if (completed.wait_for(5s) != std::future_status::ready)
 			return 24;
 		{
 			const std::lock_guard lock(state->mu);
@@ -111,8 +126,6 @@ int exercise(Factory factory, std::string_view mode) {
 				backup->disconnect();
 		}
 	} else {
-		std::atomic<int> messages = 0;
-		std::atomic<bool> complete = false;
 		std::weak_ptr<int> pending;
 		if (mode == "destroy") {
 			const std::shared_ptr<int> capture = std::make_shared<int>(0);
@@ -125,28 +138,30 @@ int exercise(Factory factory, std::string_view mode) {
 				if (!message.starts_with('{') || !message.ends_with('}'))
 					return;
 			} else {
-				const auto* trade = std::get_if<polymarket::clob::LastTradePriceMessage>(&message);
+				const polymarket::clob::LastTradePriceMessage* trade =
+					std::get_if<polymarket::clob::LastTradePriceMessage>(&message);
 				if (!trade || trade->asset_id.to_string() != "18446744073709551616")
 					return;
 			}
 			++messages;
-			if (mode == "destroy")
+			if (mode == "destroy") {
+				thread_local DestroyAndSignal<decltype(client)> cleanup{std::move(complete), {}};
+				(void)cleanup;
 				client.reset();
-			complete.store(true, std::memory_order_release);
+			} else {
+				complete.set_value();
+			}
 			if (mode == "throw")
 				throw std::runtime_error("fixture callback exception");
 		});
 		(void)
 			client->connect(); // Callback destruction can stop the connection during its handshake.
-		const auto deadline = std::chrono::steady_clock::now() + 3s;
-		while (!complete.load(std::memory_order_acquire) &&
-			   std::chrono::steady_clock::now() < deadline)
-			std::this_thread::sleep_for(5ms);
-		if (!complete || messages != 1 || !pending.expired())
+		if (completed.wait_for(3s) != std::future_status::ready)
 			return 16;
 		if (client)
 			client->disconnect();
-		std::this_thread::sleep_for(100ms);
+		if (messages != 1 || !pending.expired())
+			return 16;
 	}
 	const auto key =
 		polymarket::crypto::Ed25519PrivateKey::from_seed(std::array<std::uint8_t, 32>{});
@@ -177,23 +192,32 @@ int main(int argc, char** argv) {
 		polymarket::clob::WsConfig config;
 		config.url =
 			"ws://127.0.0.1:" + std::to_string(port) + (mode == "user" ? "/ws/user" : "/ws/market");
-		polymarket::clob::WebSocketClient client(config, {"quoted\"key", "AA==", "pass\\phrase"});
+		std::promise<void> complete;
 		std::atomic<int> events = 0, errors = 0, ticks = 0, raw = 0;
+		polymarket::clob::WebSocketClient client(config, {"quoted\"key", "AA==", "pass\\phrase"});
 		client.on_error([&](const auto& error) {
 			errors += error.message.find("Unsupported WebSocket tick size") != std::string::npos
 						  ? 1
 						  : 1000;
 		});
 		client.on_message([&](const auto& message) {
-			if (const auto* user = std::get_if<polymarket::clob::UserEvent>(&message)) {
+			if (const polymarket::clob::UserEvent* user =
+					std::get_if<polymarket::clob::UserEvent>(&message)) {
 				if ((user->event_type == "order" || user->event_type == "trade") &&
 					user->json.find("PLACEMENT") != std::string::npos)
 					++events;
 			}
-			if (const auto* market = std::get_if<polymarket::clob::MarketEvent>(&message))
+			if (const polymarket::clob::MarketEvent* market =
+					std::get_if<polymarket::clob::MarketEvent>(&message)) {
 				if (market->event_type == "price_change" &&
 					market->json.find("price_changes") != std::string::npos)
 					++raw;
+				if (mode == "user" && market->event_type == "unsubscribed")
+					complete.set_value();
+			}
+			// The fragmented trade follows the price, PONG and invalid tick frames.
+			if (mode == "tick" && std::get_if<polymarket::clob::LastTradePriceMessage>(&message))
+				complete.set_value();
 			if (std::get_if<polymarket::clob::TickSizeChange>(&message))
 				++ticks;
 		});
@@ -204,11 +228,8 @@ int main(int argc, char** argv) {
 							   !client.unsubscribe_user({polymarket::Bytes32::from_hex("1")}) ||
 							   client.subscribe_market({polymarket::uint256_t::from_u64(1)})))
 			return 20;
-		const auto deadline = std::chrono::steady_clock::now() + 3s;
-		while ((mode == "user" ? events.load() < 2 : errors.load() < 1) &&
-			   std::chrono::steady_clock::now() < deadline)
-			std::this_thread::sleep_for(5ms);
-		std::this_thread::sleep_for(100ms);
+		if (complete.get_future().wait_for(3s) != std::future_status::ready)
+			return 27;
 		client.disconnect();
 		return mode == "user" ? (events == 2 && errors == 0 ? 0 : 21)
 							  : (errors == 1 && ticks == 0 && raw == 1 ? 0 : 22);
