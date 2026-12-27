@@ -129,9 +129,12 @@ jobs:
           -DPOLYMARKET_CLANG_TIDY_EXECUTABLE=/usr/bin/clang-tidy-18"
 
       - name: Run clang-tidy across library sources
-        run: >-
-          run-clang-tidy-18 -p build-tidy -j 4 -clang-tidy-binary clang-tidy-18
-          -warnings-as-errors='*' "^$GITHUB_WORKSPACE/src/"
+        shell: bash
+        run: |
+          # Start the largest clients first to keep all four workers busy.
+          find src -name '*.cpp' -printf '%s %p\0' |
+            sort -zrn | cut -z -d ' ' -f 2- |
+            xargs -0 -n 1 -P 4 -t clang-tidy-18 -p build-tidy --warnings-as-errors='*'
 
   fuzz-corpus-replay:
     runs-on: ubuntu-24.04

@@ -102,7 +102,7 @@ CliRun run_cli(const std::string& args, const std::string& stdin_text,
 	REQUIRE(p != nullptr);
 	std::ostringstream out;
 	std::array<char, 4096> buf{};
-	while (std::fgets(buf.data(), buf.size(), p) != nullptr)
+	while (std::fgets(buf.data(), static_cast<int>(buf.size()), p) != nullptr)
 		out << buf.data();
 	int rc = ::pclose(p);
 	std::filesystem::remove(stdin_path);
